@@ -31,7 +31,20 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
 .cam-tag{position:absolute;top:6px;left:8px;background:rgba(0,0,0,.6);padding:2px 7px;border-radius:5px;font-size:11px;color:var(--accent);font-weight:700;font-family:monospace;}
 .cam-qbtn{position:absolute;top:6px;right:8px;background:rgba(19,26,36,.82);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:2px 8px;font-size:11px;font-weight:700;cursor:pointer;}
 .cam-qbtn:active{opacity:.7;}
-.alert-banner{position:absolute;bottom:6px;left:6px;right:6px;background:rgba(239,68,68,.92);color:#fff;padding:5px 8px;border-radius:6px;font-size:12px;font-weight:700;text-align:center;display:none;}
+.alert-banner{position:absolute;top:10px;left:50%;transform:translateX(-50%);max-width:90%;background:rgba(239,68,68,.94);color:#fff;padding:6px 14px;border-radius:8px;font-size:13px;font-weight:800;text-align:center;display:none;z-index:60;box-shadow:0 4px 14px rgba(0,0,0,.5);}
+#appRoot.cam-off .wrap{grid-template-columns:1fr;grid-template-rows:1fr auto;}
+#appRoot.cam-off .right{order:1;grid-template-rows:48% 38% 14%;}
+#appRoot.cam-off .left{order:2;flex-direction:row;align-items:stretch;}
+#appRoot.cam-off .cam-box{display:none;}
+#appRoot.cam-off .soft-thr{flex:1 1 42%;min-width:0;}
+#appRoot.cam-off .ctrl-bar{flex:1 1 58%;min-width:0;}
+#appRoot.cam-off .g-card svg{max-width:168px;}
+#appRoot.cam-off .g-num{font-size:clamp(24px,4.0vw,40px);}
+#appRoot.cam-off .g-unit{font-size:12px;}
+#appRoot.cam-off .g-lbl{font-size:13px;}
+#appRoot.cam-off .g-sub{font-size:12px;}
+#appRoot.cam-off .big-num{font-size:clamp(28px,4.8vw,48px);}
+#appRoot.cam-off .big-head,#appRoot.cam-off .big-sub{font-size:13px;}
 .ctrl-bar{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;}
 .soft-thr{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:6px 10px;display:flex;align-items:center;gap:8px;touch-action:none;}
 .soft-thr.on{border-color:var(--warn);background:#1f190c;}
@@ -86,13 +99,13 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
 </head>
 <body>
 <div id="appRoot">
+<div id="alert" class="alert-banner"></div>
 <div class="wrap">
   <div class="left">
     <div class="cam-box">
       <img id="cam" class="mirror" alt="REAR CAM 130°">
       <div id="camTag" class="cam-tag">REAR 130°</div>
       <button id="camQBtn" class="cam-qbtn" onclick="cycleCamQ()">Q: AUTO</button>
-      <div id="alert" class="alert-banner"></div>
     </div>
     <div id="softThrBox" class="soft-thr">
       <span id="softThrLbl" class="soft-thr-lbl">SOFT 0% (0.0A)</span>
@@ -491,6 +504,7 @@ function startCam(){
 function toggleCam(){
   camOn = !camOn;
   document.getElementById('btnCam').textContent = camOn ? 'CAM: ON' : 'CAM: OFF';
+  document.getElementById('appRoot').classList.toggle('cam-off', !camOn);
   if(camOn) startCam(); else { if(camTimer) clearTimeout(camTimer); camEl.src = ''; }
 }
 function setArc(id, val, max, color){
