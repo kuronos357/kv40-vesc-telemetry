@@ -1,0 +1,16 @@
+{
+  "name": "KV-40 AtomS3R M12 統合ファームウェア",
+  "version": "2026-11-27",
+  "new_install_prompt_erase": false,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        {
+          "path": "/kv40_atoms3r_merged_0x0.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+# PlatformIO / Firmware
+firmware/.pio/
+firmware/.vscode/
+firmware/include/secrets.h
+
+# Cloudflare / Node
+node_modules/
+telemetry-worker/.wrangler/
+telemetry-worker/.dev.vars
+telemetry-worker/dist/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Large flasher binaries (re-generated from firmware build)
+tools/web_flasher/*.bin
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp

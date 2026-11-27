@@ -1,0 +1,16 @@
+name = "kv40-telemetry-worker"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+# 認証キー INGEST_KEY は本番では `wrangler secret put INGEST_KEY` で設定し、
+# ローカル検証時は `.dev.vars` (Git除外対象) に `INGEST_KEY=...` を記載してください。
+[vars]
+INGEST_KEY = "change-me-ingest-key"
+
+[[durable_objects.bindings]]
+name = "TELEMETRY_HUB"
+class_name = "TelemetryHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TelemetryHub"]

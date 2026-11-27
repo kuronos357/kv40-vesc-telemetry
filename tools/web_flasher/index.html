@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KV-40 AtomS3R ワンクリック書込</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
+<style>
+  :root {
+    --bg: #0b0f14; --panel: #131a24; --border: #243244;
+    --text: #e6edf5; --muted: #8ea1b9; --accent: #38bdf8;
+    --ok: #22c55e; --warn: #f59e0b; --err: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.55;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px 18px;
+  }
+  h1 { margin: 0 0 6px; font-size: 20px; color: var(--accent); }
+  h2 { margin: 0 0 8px; font-size: 15px; color: var(--text); }
+  p, li { color: var(--muted); font-size: 13px; margin: 4px 0; }
+  .meta { font-family: monospace; font-size: 12px; color: var(--text); background: #0b0f14; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+  button.btn, esp-web-install-button::part(button) {
+    background: #102536; color: var(--accent); border: 1px solid var(--accent);
+    border-radius: 8px; padding: 11px 18px; font-size: 14px; font-weight: 700; cursor: pointer;
+  }
+  button.btn.sec { background: #1a2433; color: var(--text); border-color: var(--border); }
+  button.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .warn-box { background: rgba(245,158,11,.12); border: 1px solid var(--warn); color: #fde68a; border-radius: 8px; padding: 10px 12px; font-size: 13px; display: none; }
+  .ip-box { background: rgba(34,197,94,.14); border: 1px solid var(--ok); color: #bbf7d0; border-radius: 8px; padding: 10px 12px; font-size: 13px; display: none; margin-top: 10px; }
+  .ip-box a { color: #4ade80; font-weight: 700; }
+  pre {
+    margin: 10px 0 0; padding: 10px; height: 240px; overflow: auto;
+    background: #070a0e; border: 1px solid var(--border); border-radius: 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #cbd5e1;
+    white-space: pre-wrap; word-break: break-all;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>KV-40 AtomS3R M12 ワンクリック書込</h1>
+    <p>ファイル選択やアドレス入力は不要です。下のボタンを押して <b>USB JTAG/serial debug unit</b> を選ぶだけで書き込みが始まります。</p>
+    <div id="envWarn" class="warn-box"></div>
+    <div id="binMeta" class="meta">バイナリ情報確認中...</div>
+    <div class="row">
+      <esp-web-install-button manifest="/manifest.json">
+        <button slot="activate" class="btn">KV-40 AtomS3R へ書き込む (0x0)</button>
+        <span slot="unsupported" style="color:#fca5a5;font-size:13px;">このブラウザは Web Serial 非対応です（Chrome で http://localhost:8765/ を開いてください）</span>
+        <span slot="not-allowed" style="color:#fca5a5;font-size:13px;">Web Serial が許可されていません（http://localhost:8765/ で開いてください）</span>
+      </esp-web-install-button>
+    </div>
+    <ul style="padding-left:18px;margin-top:10px;">
+      <li>ChromeOS の「Linux 開発環境 → USB デバイスの管理」でスイッチが <b>オフ</b> になっていることを確認してください。</li>
+      <li>接続に失敗する場合は、AtomS3R 側面のボタンを <b>緑 LED が点灯するまで約 2 秒長押し</b> してからボタンを押してください。</li>
+      <li>書き終わったら AtomS3R をリセット（側面ボタン短押し、または USB 挿し直し）すると起動します。</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>書込後のシリアルログ確認（IP・VESC応答・スロットル電位）</h2>
+    <p>書込・リセット後に押すと、Wi-Fi の IP アドレスや VESC / スロットル電位の診断ログをここに表示します。</p>
+    <div class="row">
+      <button id="btnMon" class="btn sec" onclick="toggleMonitor()">シリアルログを開く (115200)</button>
+      <button class="btn sec" onclick="document.getElementById('log').textContent=''">ログ消去</button>
+    </div>
+    <div id="ipBox" class="ip-box"></div>
+    <pre id="log">待機中...</pre>
+  </div>
+</div>
+
+<script>
+(function checkEnv(){
+  const w = document.getElementById('envWarn');
+  if (!('serial' in navigator)) {
+    w.style.display = 'block';
+    w.textContent = 'Web Serial API が無効です。必ず Chrome ブラウザで http://localhost:8765/ を開いてください（penguin.linux.test では HTTP のため無効になります）。';
+  }
+})();
+
+fetch('/api/info').then(r => r.json()).then(d => {
+  document.getElementById('binMeta').textContent =
+    '対象: ' + d.file + ' | サイズ: ' + (d.size / 1024).toFixed(1) + ' KB | 更新: ' + d.mtime +
+    ' | SSID: secrets.h設定値 / AP:KV40-HUD';
+}).catch(() => {
+  document.getElementById('binMeta').textContent = 'バイナリ情報の取得に失敗しました';
+});
+
+let port = null, reader = null, keepReading = false;
+const logEl = document.getElementById('log');
+const ipBox = document.getElementById('ipBox');
+
+function appendLog(txt) {
+  logEl.textContent += txt;
+  if (logEl.textContent.length > 24000) {
+    logEl.textContent = logEl.textContent.slice(-18000);
+  }
+  logEl.scrollTop = logEl.scrollHeight;
+  const m = logEl.textContent.match(/IP=(\d+\.\d+\.\d+\.\d+)/g);
+  if (m && m.length) {
+    const lastIp = m[m.length - 1].replace('IP=', '');
+    if (lastIp !== '0.0.0.0') {
+      ipBox.style.display = 'block';
+      ipBox.innerHTML =
+        '検出 IP: <a href="http://' + lastIp + '/" target="_blank">http://' + lastIp + '/</a> ' +
+        '| <a href="http://' + lastIp + '/update" target="_blank">無線OTA (/update)</a> ' +
+        '| VESC Tool TCP: <b>' + lastIp + ':65102</b>';
+    }
+  }
+}
+
+async function toggleMonitor() {
+  const btn = document.getElementById('btnMon');
+  if (keepReading) {
+    keepReading = false;
+    try { if (reader) await reader.cancel(); } catch(e){}
+    try { if (port) await port.close(); } catch(e){}
+    port = null; reader = null;
+    btn.textContent = 'シリアルログを開く (115200)';
+    return;
+  }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    keepReading = true;
+    btn.textContent = 'シリアルログを閉じる';
+    logEl.textContent = '[CONNECTED 115200bps]\n';
+    const dec = new TextDecoderStream();
+    port.readable.pipeTo(dec.writable).catch(() => {});
+    reader = dec.readable.getReader();
+    while (keepReading) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) appendLog(value);
+    }
+  } catch (e) {
+    appendLog('\n[ERROR] ' + e.message + '\n');
+  } finally {
+    keepReading = false;
+    try { if (reader) reader.releaseLock(); } catch(e){}
+    try { if (port) await port.close(); } catch(e){}
+    port = null; reader = null;
+    btn.textContent = 'シリアルログを開く (115200)';
+  }
+}
+</script>
+</body>
+</html>

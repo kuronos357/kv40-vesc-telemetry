@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b0f14">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<title>KV-40 Pit Monitor</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<style>
+:root{
+  --bg:#0b0f14; --panel:#131a24; --border:#233042;
+  --text:#e6edf5; --muted:#7f93ad;
+  --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --accent:#38bdf8; --eva:#ff9800;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:10px;}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin-bottom:10px;}
+.title{font-size:17px;font-weight:800;display:flex;align-items:center;gap:8px;}
+.dot{width:10px;height:10px;border-radius:50%;background:#475569;display:inline-block;}
+.dot.ok{background:var(--ok);box-shadow:0 0 8px var(--ok);}
+.dot.warn{background:var(--warn);box-shadow:0 0 8px var(--warn);}
+.dot.err{background:var(--err);box-shadow:0 0 8px var(--err);}
+.conn{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+input{background:#0b0f14;border:1px solid var(--border);color:var(--text);padding:6px 10px;border-radius:6px;font-size:13px;width:290px;}
+button{background:#1b2838;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 12px;font-size:13px;font-weight:700;cursor:pointer;}
+button:hover{border-color:var(--accent);}
+button.primary{background:#0ea5e9;border-color:#38bdf8;color:#04111a;}
+.alert{display:none;background:rgba(239,68,68,.9);color:#fff;padding:8px 14px;border-radius:8px;font-weight:700;margin-bottom:10px;}
+
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px;}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px 12px;}
+.card .lbl{font-size:11px;color:var(--muted);font-weight:700;text-transform:uppercase;}
+.card .val{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:26px;font-weight:900;margin-top:2px;color:var(--accent);}
+.card .val.eva{color:var(--eva);}
+.card .sub{font-size:11px;color:var(--muted);margin-top:2px;font-family:monospace;}
+
+.main{display:grid;grid-template-columns:1.1fr 1.3fr;gap:10px;margin-bottom:10px;}
+@media(max-width:900px){.main{grid-template-columns:1fr;}}
+.box{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:8px;}
+.box h3{font-size:13px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;}
+#map{height:340px;border-radius:8px;overflow:hidden;background:#0d131c;}
+.chart-wrap{position:relative;height:340px;}
+
+.laps{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;}
+.lap-list{display:flex;flex-wrap:wrap;gap:6px;font-family:monospace;font-size:12px;}
+.lap-chip{background:#0b0f14;border:1px solid var(--border);border-radius:6px;padding:4px 8px;}
+</style>
+</head>
+<body>
+<header>
+  <div class="title"><i id="wsDot" class="dot"></i>KV-40 Pit Monitor <span id="vehName" style="color:var(--muted);font-size:13px;">--</span></div>
+  <div class="conn">
+    <input id="workerUrl" placeholder="https://kv40-telemetry-worker.xxx.workers.dev">
+    <button class="primary" onclick="connectWorker()">接続</button>
+    <button onclick="toggleDemo()" id="btnDemo">デモ再生</button>
+    <select id="runSelect" style="background:#0b0f14;border:1px solid var(--border);color:var(--text);padding:6px 8px;border-radius:6px;font-size:12px;">
+      <option value="">全セッション</option>
+    </select>
+    <button onclick="refreshRuns()">更新</button>
+    <button id="btnAutoFile" onclick="toggleAutoFile()" style="display:none;">実CSV自動追記: OFF</button>
+    <button onclick="exportCsv()">CSV出力(ML用)</button>
+    <select id="persistModeSelect" onchange="changePersistMode(this.value)" title="Cloudflare SQLite保存モード" style="background:#0b0f14;border:1px solid var(--border);color:var(--text);padding:6px 8px;border-radius:6px;font-size:12px;">
+      <option value="auto">DB保存: AUTO</option>
+      <option value="on">DB保存: ON</option>
+      <option value="off">DB保存: OFF</option>
+    </select>
+    <span id="cloudQuotaBadge" style="font-size:11px;font-family:monospace;color:var(--accent);">DB: --/80k</span>
+    <span id="localBadge" style="font-size:11px;font-family:monospace;color:var(--ok);">LOCAL DB: 0</span>
+  </div>
+</header>
+
+<div id="alertBox" class="alert"></div>
+
+<div class="cards">
+  <div class="card"><div class="lbl">速度 (Wheel / GPS)</div><div class="val"><span id="cSpd">0.0</span> <small>km/h</small></div><div class="sub">GPS: <span id="cGspd">0.0</span> km/h</div></div>
+  <div class="card"><div class="lbl">バッテリー電圧 / 残量</div><div class="val"><span id="cVb">0.0</span> <small>V</small></div><div class="sub">SOC: <span id="cSoc">100</span>%</div></div>
+  <div class="card"><div class="lbl">バッテリー電流 / 電力</div><div class="val"><span id="cIb">0.0</span> <small>A</small></div><div class="sub">PWR: <span id="cPwr">0</span> W</div></div>
+  <div class="card"><div class="lbl">モーター電流 / 電圧</div><div class="val"><span id="cIm">0.0</span> <small>A</small></div><div class="sub">Vmot: <span id="cVm">0.0</span> V (D:<span id="cDuty">0</span>%)</div></div>
+  <div class="card"><div class="lbl">総消費電力量</div><div class="val eva"><span id="cWh">0.00</span> <small>Wh</small></div><div class="sub">Ah: <span id="cAh">0.000</span> Ah</div></div>
+  <div class="card"><div class="lbl">走行距離 / 電費</div><div class="val eva"><span id="cDist">0.00</span> <small>km</small></div><div class="sub">EFF: <span id="cEff">--</span> Wh/km</div></div>
+  <div class="card"><div class="lbl">ESC温度 / Fault</div><div class="val"><span id="cTf">0.0</span> <small>℃</small></div><div class="sub">FAULT: <span id="cFlt">0</span> | SAT: <span id="cSat">0</span></div></div>
+</div>
+
+<div class="main">
+  <div class="box">
+    <h3><span>Track Map (GPS軌跡)</span><label style="font-size:12px;"><input type="checkbox" id="chkFollow" checked style="width:auto;"> 自動追従</label></h3>
+    <div id="map"></div>
+  </div>
+  <div class="box">
+    <h3><span>Live Graphs (5Hz)</span><span id="cCount" style="font-family:monospace;">0 samples</span></h3>
+    <div class="chart-wrap"><canvas id="chart"></canvas></div>
+  </div>
+</div>
+
+<div class="box laps">
+  <div style="display:flex;gap:8px;align-items:center;">
+    <button class="primary" onclick="markLap()">ラップ計測</button>
+    <button onclick="clearLaps()">ラップ消去</button>
+    <span style="font-size:13px;font-family:monospace;">BEST: <b id="lapBest">--:--.--</b> | AVG: <b id="lapAvg">--:--.--</b></span>
+  </div>
+  <div id="lapList" class="lap-list"></div>
+</div>
+
+<script src="./app.js"></script>
+</body>
+</html>

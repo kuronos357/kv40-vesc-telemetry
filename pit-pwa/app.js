@@ -1,0 +1,634 @@
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+
+const CSV_COLS = [
+  "rx_ms", "run_id", "vehicle", "ts", "vb", "ib", "vm", "im", "duty", "pwr",
+  "wh", "ah", "soc", "spd", "dist", "tf", "flt",
+  "lat", "lon", "gspd", "sat", "ax", "ay", "az", "thr", "mode",
+];
+
+const DEFAULT_WORKER_URL = "https://kv40-telemetry-worker.kuronos357.workers.dev";
+const urlInput = document.getElementById("workerUrl");
+let savedWorkerUrl = localStorage.getItem("kv40_worker_url") || DEFAULT_WORKER_URL;
+if (location.protocol === "https:" && /^http:\/\/(localhost|127\.0\.0\.1)/i.test(savedWorkerUrl)) {
+  savedWorkerUrl = DEFAULT_WORKER_URL;
+  localStorage.setItem("kv40_worker_url", savedWorkerUrl);
+}
+urlInput.value = savedWorkerUrl;
+
+let ws = null;
+let wsReconnectTimer = null;
+let wsPingTimer = null;
+let wsManualClose = false;
+let wsHadError = false;
+let demoTimer = null;
+let allFrames = [];
+let lapMarks = [];
+let lapStartMs = null;
+let lastRxMs = 0;
+let lowVoltWarn = 0;
+let cloudPersistMode = "auto";
+const knownRuns = new Set();
+let refreshRunsInFlight = false;
+
+// --- IndexedDB (全端末・無操作でローカル自動永続保存) ---
+let idb = null;
+let localCount = 0;
+
+function openLocalDb() {
+  return new Promise((resolve) => {
+    const req = indexedDB.open("kv40_telemetry_db", 1);
+    req.onupgradeneeded = (e) => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains("frames")) {
+        const store = db.createObjectStore("frames", { keyPath: "id", autoIncrement: true });
+        store.createIndex("run_id", "run_id", { unique: false });
+      }
+    };
+    req.onsuccess = (e) => {
+      idb = e.target.result;
+      updateLocalStats();
+      resolve(idb);
+    };
+    req.onerror = () => resolve(null);
+  });
+}
+
+function saveFramesToIdb(frames, onSaved) {
+  if (!idb || !frames || frames.length === 0) {
+    if (onSaved) onSaved();
+    return;
+  }
+  const tx = idb.transaction("frames", "readwrite");
+  const store = tx.objectStore("frames");
+  for (const f of frames) {
+    store.add({ ...f, run_id: f.run_id || "local-session" });
+  }
+  tx.oncomplete = () => {
+    localCount += frames.length;
+    document.getElementById("localBadge").textContent = `LOCAL DB: ${localCount}`;
+    if (onSaved) onSaved();
+  };
+  tx.onerror = () => {
+    if (onSaved) onSaved();
+  };
+}
+
+function updateLocalStats() {
+  if (!idb) return;
+  const tx = idb.transaction("frames", "readonly");
+  const req = tx.objectStore("frames").count();
+  req.onsuccess = () => {
+    localCount = req.result;
+    document.getElementById("localBadge").textContent = `LOCAL DB: ${localCount}`;
+  };
+}
+
+function readLocalFrames(runIdFilter) {
+  return new Promise((resolve) => {
+    if (!idb) return resolve(allFrames);
+    const tx = idb.transaction("frames", "readonly");
+    const store = tx.objectStore("frames");
+    const req = runIdFilter ? store.index("run_id").getAll(IDBKeyRange.only(runIdFilter)) : store.getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => resolve(allFrames);
+  });
+}
+
+function listLocalRuns() {
+  return new Promise((resolve) => {
+    if (!idb) return resolve([]);
+    const tx = idb.transaction("frames", "readonly");
+    const runs = new Map();
+    const req = tx.objectStore("frames").openCursor();
+    req.onsuccess = (e) => {
+      const cur = e.target.result;
+      if (!cur) {
+        return resolve([...runs.values()].sort((a, b) => b.end_ms - a.end_ms));
+      }
+      const f = cur.value;
+      const rid = f.run_id || "local-session";
+      const rx = f.rx_ms || 0;
+      if (!runs.has(rid)) {
+        runs.set(rid, { run_id: rid, count: 0, start_ms: rx, end_ms: rx, source: "local" });
+      }
+      const entry = runs.get(rid);
+      entry.count++;
+      if (rx < entry.start_ms) entry.start_ms = rx;
+      if (rx > entry.end_ms) entry.end_ms = rx;
+      cur.continue();
+    };
+    req.onerror = () => resolve([]);
+  });
+}
+
+// --- PC (Chrome/Edge) 向けオプション: File System Access API 自動CSV追記 ---
+let autoFileHandle = null;
+let autoFileSize = 0;
+let autoWriteChain = Promise.resolve();
+
+if (typeof window.showSaveFilePicker === "function") {
+  document.getElementById("btnAutoFile").style.display = "inline-block";
+}
+
+async function toggleAutoFile() {
+  const btn = document.getElementById("btnAutoFile");
+  if (autoFileHandle) {
+    autoFileHandle = null;
+    btn.textContent = "実CSV自動追記: OFF";
+    btn.classList.remove("primary");
+    return;
+  }
+  try {
+    autoFileHandle = await window.showSaveFilePicker({
+      suggestedName: `kv40_live_${Date.now()}.csv`,
+      types: [{ description: "CSV", accept: { "text/csv": [".csv"] } }],
+    });
+    const writable = await autoFileHandle.createWritable();
+    const header = CSV_COLS.join(",") + "\n";
+    await writable.write(header);
+    await writable.close();
+    autoFileSize = new Blob([header]).size;
+    btn.textContent = "実CSV自動追記: ON";
+    btn.classList.add("primary");
+  } catch {
+    autoFileHandle = null;
+  }
+}
+
+function appendFramesToAutoFile(frames) {
+  if (!autoFileHandle || !frames || frames.length === 0) return;
+  const chunk = frames.map((f) => CSV_COLS.map((c) => f[c] ?? "").join(",")).join("\n") + "\n";
+  autoWriteChain = autoWriteChain.then(async () => {
+    if (!autoFileHandle) return;
+    try {
+      const writable = await autoFileHandle.createWritable({ keepExistingData: true });
+      await writable.seek(autoFileSize);
+      await writable.write(chunk);
+      await writable.close();
+      autoFileSize += new Blob([chunk]).size;
+    } catch {
+      // 権限喪失時はIndexedDB側へフォールバック継続
+    }
+  });
+}
+
+// --- Leaflet Map ---
+const map = L.map("map").setView([34.8431, 136.5410], 15);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19,
+  attribution: "&copy; OpenStreetMap",
+}).addTo(map);
+const trackLine = L.polyline([], { color: "#38bdf8", weight: 3 }).addTo(map);
+const vehMarker = L.circleMarker([34.8431, 136.5410], {
+  radius: 7,
+  color: "#fff",
+  fillColor: "#22c55e",
+  fillOpacity: 1,
+}).addTo(map);
+
+// --- Chart.js ---
+const MAX_POINTS = 150;
+const chart = new Chart(document.getElementById("chart"), {
+  type: "line",
+  data: {
+    labels: [],
+    datasets: [
+      { label: "速度 [km/h]", data: [], borderColor: "#38bdf8", borderWidth: 2, pointRadius: 0, yAxisID: "y" },
+      { label: "電池電流 [A]", data: [], borderColor: "#22c55e", borderWidth: 2, pointRadius: 0, yAxisID: "y" },
+      { label: "モーター電流 [A]", data: [], borderColor: "#f59e0b", borderWidth: 1.5, pointRadius: 0, yAxisID: "y" },
+      { label: "電力 [W]", data: [], borderColor: "#f43f5e", borderWidth: 1.5, pointRadius: 0, yAxisID: "y1" },
+    ],
+  },
+  options: {
+    animation: false,
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: { mode: "index", intersect: false },
+    scales: {
+      x: { ticks: { color: "#7f93ad", maxTicksLimit: 8 }, grid: { color: "#1c2635" } },
+      y: { position: "left", ticks: { color: "#7f93ad" }, grid: { color: "#1c2635" }, title: { display: true, text: "km/h, A", color: "#7f93ad" } },
+      y1: { position: "right", ticks: { color: "#f43f5e" }, grid: { drawOnChartArea: false }, title: { display: true, text: "W", color: "#f43f5e" } },
+    },
+    plugins: { legend: { labels: { color: "#e6edf5" } } },
+  },
+});
+
+function ingestFrames(frames, persist = true, skipReason = "") {
+  if (!frames || frames.length === 0) return;
+  let hasNewRun = false;
+  for (const f of frames) {
+    const rid = f.run_id || "local-session";
+    if (!knownRuns.has(rid)) {
+      knownRuns.add(rid);
+      hasNewRun = true;
+    }
+  }
+  if (persist) {
+    saveFramesToIdb(frames, hasNewRun ? () => refreshRuns() : null);
+    appendFramesToAutoFile(frames);
+  } else if (hasNewRun) {
+    refreshRuns();
+  }
+  for (const f of frames) {
+    allFrames.push(f);
+    const tLabel = new Date(f.rx_ms || Date.now()).toTimeString().slice(0, 8);
+    chart.data.labels.push(tLabel);
+    chart.data.datasets[0].data.push(f.spd);
+    chart.data.datasets[1].data.push(f.ib);
+    chart.data.datasets[2].data.push(f.im);
+    chart.data.datasets[3].data.push(f.pwr);
+    if (chart.data.labels.length > MAX_POINTS) {
+      chart.data.labels.shift();
+      for (const ds of chart.data.datasets) ds.data.shift();
+    }
+    if (f.lat && f.lon && Math.abs(f.lat) > 0.1) {
+      const ll = [f.lat, f.lon];
+      trackLine.addLatLng(ll);
+      vehMarker.setLatLng(ll);
+      if (document.getElementById("chkFollow").checked) {
+        map.panTo(ll, { animate: false });
+      }
+    }
+  }
+  chart.update("none");
+  updateCards(frames[frames.length - 1], persist, skipReason);
+}
+
+function updateCards(f, persisted = true, skipReason = "") {
+  lastRxMs = Date.now();
+  const suffix = persisted
+    ? "(LIVE)"
+    : skipReason === "history"
+      ? "(HISTORY)"
+      : `(LIVE / DB停止:${skipReason || "skip"})`;
+  document.getElementById("vehName").textContent = `${f.vehicle || "KV40-01"} ${suffix}`;
+  document.getElementById("cSpd").textContent = Number(f.spd).toFixed(1);
+  document.getElementById("cGspd").textContent = Number(f.gspd || 0).toFixed(1);
+  document.getElementById("cVb").textContent = Number(f.vb).toFixed(2);
+  document.getElementById("cSoc").textContent = Math.round(f.soc || 0);
+  document.getElementById("cIb").textContent = Number(f.ib).toFixed(2);
+  document.getElementById("cPwr").textContent = Math.round(f.pwr);
+  document.getElementById("cIm").textContent = Number(f.im).toFixed(1);
+  document.getElementById("cVm").textContent = Number(f.vm).toFixed(1);
+  document.getElementById("cDuty").textContent = Math.round((f.duty || 0) * 100);
+  document.getElementById("cWh").textContent = Number(f.wh).toFixed(2);
+  document.getElementById("cAh").textContent = Number(f.ah).toFixed(3);
+  document.getElementById("cDist").textContent = Number(f.dist).toFixed(2);
+  document.getElementById("cEff").textContent = f.dist > 0.05 ? (f.wh / f.dist).toFixed(1) : "--";
+  document.getElementById("cTf").textContent = Number(f.tf).toFixed(1);
+  document.getElementById("cFlt").textContent = f.flt || 0;
+  document.getElementById("cSat").textContent = f.sat || 0;
+  document.getElementById("cCount").textContent = allFrames.length + " samples";
+
+  if (f.vb >= 45.0) lowVoltWarn = 41.5;
+  const alerts = [];
+  if (f.vb > 56.5) alerts.push(`過電圧危険: ${f.vb.toFixed(1)}V (FSESC 4.12 60V上限)`);
+  if (lowVoltWarn > 0 && f.vb > 5 && f.vb < lowVoltWarn) alerts.push(`低電圧警告: ${f.vb.toFixed(1)}V`);
+  if (f.tf > 70) alerts.push(`ESC過熱: ${f.tf.toFixed(1)}℃`);
+  if (f.flt > 0) alerts.push(`VESC Fault Code: ${f.flt}`);
+  const box = document.getElementById("alertBox");
+  box.style.display = alerts.length ? "block" : "none";
+  box.textContent = alerts.join(" / ");
+}
+
+function clearWsTimers() {
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+  if (wsPingTimer) {
+    clearInterval(wsPingTimer);
+    wsPingTimer = null;
+  }
+}
+
+function setWsDot(state) {
+  document.getElementById("wsDot").className = state ? `dot ${state}` : "dot";
+}
+
+function scheduleReconnect() {
+  if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
+  wsReconnectTimer = setTimeout(() => {
+    wsReconnectTimer = null;
+    connectWorker(true);
+  }, 3000);
+}
+
+function connectWorker(isAutoRetry = false) {
+  clearWsTimers();
+  if (ws) {
+    wsManualClose = true;
+    ws.onopen = null;
+    ws.onclose = null;
+    ws.onerror = null;
+    ws.onmessage = null;
+    try { ws.close(); } catch {}
+    ws = null;
+  }
+  const base = urlInput.value.trim().replace(/\/+$/, "");
+  if (!base) {
+    setWsDot("err");
+    return;
+  }
+  localStorage.setItem("kv40_worker_url", base);
+  const wsUrl = base.replace(/^http/, "ws") + "/api/ws";
+  wsManualClose = false;
+  wsHadError = false;
+  setWsDot("warn");
+  ws = new WebSocket(wsUrl);
+  ws.onopen = () => {
+    wsHadError = false;
+    setWsDot("ok");
+    if (allFrames.length === 0) {
+      document.getElementById("vehName").textContent = "Worker接続済・車体データ待機中";
+    }
+    refreshRuns();
+    wsPingTimer = setInterval(() => {
+      if (ws && ws.readyState === 1) {
+        try { ws.send("ping"); } catch {}
+      }
+    }, 25000);
+  };
+  ws.onerror = () => {
+    wsHadError = true;
+    setWsDot("err");
+  };
+  ws.onclose = () => {
+    clearWsTimers();
+    if (!wsManualClose) {
+      setWsDot(wsHadError ? "err" : "warn");
+      scheduleReconnect();
+    } else if (!isAutoRetry) {
+      setWsDot("");
+    }
+  };
+  ws.onmessage = (ev) => {
+    if (ev.data === "pong") return;
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "config") {
+      updateCloudConfigUI(msg);
+    } else if (msg.type === "history") {
+      // 履歴リプレイは重複保存を防ぐため表示のみ
+      ingestFrames(msg.frames, false, "history");
+    } else if (msg.type === "batch") {
+      if (typeof msg.daily_writes === "number") {
+        updateCloudConfigUI({
+          persist_mode: cloudPersistMode,
+          daily_writes: msg.daily_writes,
+          daily_limit: msg.daily_limit || 80000,
+        });
+      }
+      const isPersisted = msg.persisted !== false;
+      ingestFrames(msg.frames, isPersisted, msg.skip_reason || "");
+    }
+  };
+}
+
+function updateCloudConfigUI(cfg) {
+  if (!cfg) return;
+  if (cfg.persist_mode) {
+    cloudPersistMode = cfg.persist_mode;
+    const sel = document.getElementById("persistModeSelect");
+    if (sel) sel.value = cfg.persist_mode;
+  }
+  if (typeof cfg.daily_writes === "number") {
+    const limit = cfg.daily_limit || 80000;
+    const badge = document.getElementById("cloudQuotaBadge");
+    if (badge) {
+      badge.textContent = `DB: ${cfg.daily_writes.toLocaleString()}/${Math.round(limit / 1000)}k`;
+      badge.style.color =
+        cfg.daily_writes >= limit
+          ? "var(--err)"
+          : cfg.daily_writes >= limit * 0.75
+            ? "var(--warn)"
+            : "var(--accent)";
+    }
+  }
+}
+
+async function fetchCloudConfig() {
+  const base = urlInput.value.trim().replace(/\/+$/, "");
+  if (!base) return;
+  try {
+    const r = await fetch(base + "/api/config");
+    if (r.ok) {
+      updateCloudConfigUI(await r.json());
+    }
+  } catch {
+    // オフライン時は無視
+  }
+}
+
+async function changePersistMode(mode) {
+  const base = urlInput.value.trim().replace(/\/+$/, "");
+  if (!base) return;
+  let key = localStorage.getItem("kv40_ingest_key") || "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await fetch(base + "/api/config", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-KV40-Key": key,
+        },
+        body: JSON.stringify({ persist_mode: mode }),
+      });
+      if (r.status === 401 && attempt === 0) {
+        const entered = prompt("Worker 認証キー (X-KV40-Key) を入力してください:");
+        if (!entered) {
+          document.getElementById("persistModeSelect").value = cloudPersistMode;
+          return;
+        }
+        key = entered.trim();
+        localStorage.setItem("kv40_ingest_key", key);
+        continue;
+      }
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      updateCloudConfigUI(await r.json());
+      return;
+    } catch (err) {
+      alert(`DB保存モードの切替に失敗しました: ${err.message}`);
+      document.getElementById("persistModeSelect").value = cloudPersistMode;
+      return;
+    }
+  }
+}
+
+async function refreshRuns() {
+  if (refreshRunsInFlight) return;
+  refreshRunsInFlight = true;
+  try {
+    const sel = document.getElementById("runSelect");
+    const prev = sel.value;
+    const merged = new Map();
+
+    // 1. クラウド側セッション一覧
+    const base = urlInput.value.trim().replace(/\/+$/, "");
+    if (base) {
+      try {
+        const r = await fetch(base + "/api/runs");
+        const data = await r.json();
+        for (const run of data.runs || []) {
+          merged.set(run.run_id, {
+            run_id: run.run_id,
+            label: `${run.run_id} [Cloud ${run.batches}s]`,
+          });
+        }
+      } catch {
+        // オフライン時はローカルのみ表示
+      }
+    }
+
+    // 2. 端末ローカルIndexedDBセッション一覧を統合
+    const localRuns = await listLocalRuns();
+    for (const lr of localRuns) {
+      if (!merged.has(lr.run_id)) {
+        merged.set(lr.run_id, {
+          run_id: lr.run_id,
+          label: `${lr.run_id} [Local ${lr.count}pts]`,
+        });
+      }
+    }
+
+    sel.innerHTML = `<option value="">全セッション</option>`;
+    for (const item of merged.values()) {
+      knownRuns.add(item.run_id);
+      const opt = document.createElement("option");
+      opt.value = item.run_id;
+      opt.textContent = item.label;
+      sel.appendChild(opt);
+    }
+    if (prev) sel.value = prev;
+  } finally {
+    refreshRunsInFlight = false;
+  }
+}
+
+// モバイル(iOS/iPadOS/Android)＆PC全対応のCSVエクスポート
+async function exportCsv() {
+  const base = urlInput.value.trim().replace(/\/+$/, "");
+  const runId = document.getElementById("runSelect").value;
+  let csvText = "";
+  const fileName = runId ? `kv40_${runId}.csv` : `kv40_log_${Date.now()}.csv`;
+
+  // クラウド接続可能ならクラウドの完全SQLiteログを優先取得し、失敗・オフライン時は端末ローカルIndexedDBから生成
+  if (base && ws && ws.readyState === 1) {
+    try {
+      const q = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
+      const res = await fetch(base + "/api/export.csv" + q);
+      if (res.ok) {
+        const txt = await res.text();
+        if (txt.trim().split("\n").length > 1) csvText = txt;
+      }
+    } catch {
+      // ローカルフォールバックへ
+    }
+  }
+  if (!csvText) {
+    const rows = await readLocalFrames(runId);
+    if (!rows || rows.length === 0) {
+      alert("出力可能なログデータがありません");
+      return;
+    }
+    csvText = [
+      CSV_COLS.join(","),
+      ...rows.map((f) => CSV_COLS.map((c) => f[c] ?? "").join(",")),
+    ].join("\n");
+  }
+
+  const blob = new Blob([csvText], { type: "text/csv;charset=utf-8" });
+  const file = new File([blob], fileName, { type: "text/csv" });
+
+  // モバイル(iOS/iPadOS Safari, Android Chrome)は標準共有シート(「ファイル」保存・AirDrop等)を利用
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: fileName });
+      return;
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+    }
+  }
+
+  // PCおよび共有非対応ブラウザは通常の直接ダウンロード
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function toggleDemo() {
+  const btn = document.getElementById("btnDemo");
+  if (demoTimer) {
+    clearInterval(demoTimer);
+    demoTimer = null;
+    btn.textContent = "デモ再生";
+    return;
+  }
+  btn.textContent = "デモ停止";
+  let t = 0;
+  const demoRunId = `DEMO-${Date.now().toString(36).slice(-4)}`;
+  demoTimer = setInterval(() => {
+    t += 0.2;
+    const vb = 49.0 - t * 0.005 + 0.4 * Math.sin(t * 0.3);
+    const ib = 4.0 + 3.0 * (0.5 + 0.5 * Math.sin(t * 0.4));
+    const duty = 0.5 + 0.18 * Math.sin(t * 0.4);
+    const pwr = vb * ib;
+    const wh = (t / 3600) * 240;
+    ingestFrames([{
+      rx_ms: Date.now(), run_id: demoRunId, vehicle: "KV40-DEMO", ts: Math.round(t * 1000),
+      vb, ib, vm: vb * duty, im: ib / Math.max(0.2, duty), duty, pwr,
+      wh, ah: wh / 48, soc: Math.max(0, (1 - wh / 96) * 100),
+      spd: 29 + 7 * Math.sin(t * 0.4), dist: (t / 3600) * 29,
+      tf: 31 + 2 * Math.sin(t * 0.1), flt: 0,
+      lat: 34.8431 + 0.0018 * Math.sin(t * 0.06),
+      lon: 136.5410 + 0.0024 * Math.cos(t * 0.06),
+      gspd: 29 + 7 * Math.sin(t * 0.4), sat: 12,
+      ax: 0.05 * Math.cos(t * 0.4), ay: 0, az: 1.0, thr: duty, mode: 1,
+    }], true);
+  }, 200);
+}
+
+function fmtLap(ms) {
+  const m = Math.floor(ms / 60000);
+  const s = ((ms % 60000) / 1000).toFixed(2).padStart(5, "0");
+  return `${String(m).padStart(2, "0")}:${s}`;
+}
+
+function markLap() {
+  const now = Date.now();
+  if (lapStartMs === null) {
+    lapStartMs = now;
+    document.getElementById("lapList").innerHTML = `<span class="lap-chip">計測開始</span>`;
+    return;
+  }
+  const dt = now - lapStartMs;
+  lapStartMs = now;
+  lapMarks.push(dt);
+  const best = Math.min(...lapMarks);
+  const avg = lapMarks.reduce((a, b) => a + b, 0) / lapMarks.length;
+  document.getElementById("lapBest").textContent = fmtLap(best);
+  document.getElementById("lapAvg").textContent = fmtLap(avg);
+  document.getElementById("lapList").innerHTML = lapMarks
+    .map((x, i) => `<span class="lap-chip">L${i + 1}: ${fmtLap(x)}</span>`)
+    .join("");
+}
+
+function clearLaps() {
+  lapMarks = [];
+  lapStartMs = null;
+  document.getElementById("lapBest").textContent = "--:--.--";
+  document.getElementById("lapAvg").textContent = "--:--.--";
+  document.getElementById("lapList").innerHTML = "";
+}
+
+openLocalDb().then(() => {
+  refreshRuns();
+  fetchCloudConfig();
+  if (urlInput.value.trim()) connectWorker();
+});
