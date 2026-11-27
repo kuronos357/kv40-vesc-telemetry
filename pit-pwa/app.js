@@ -17,6 +17,26 @@ if (location.protocol === "https:" && /^http:\/\/(localhost|127\.0\.0\.1)/i.test
 }
 urlInput.value = savedWorkerUrl;
 
+// --- 車載ライダーPWA (LAN IP直指定・保存) ---
+const riderIpInput = document.getElementById("riderIp");
+if (riderIpInput) {
+  riderIpInput.value = localStorage.getItem("kv40_rider_ip") || "";
+  riderIpInput.addEventListener("change", () => {
+    localStorage.setItem("kv40_rider_ip", riderIpInput.value.trim());
+  });
+}
+function openRiderIp(path = "/") {
+  if (!riderIpInput) return;
+  let host = riderIpInput.value.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  if (!host) {
+    alert("マイコンのLAN IPアドレス（例: 192.168.10.152）を入力してください");
+    riderIpInput.focus();
+    return;
+  }
+  localStorage.setItem("kv40_rider_ip", host);
+  window.open(`http://${host}${path}`, "_blank", "noopener");
+}
+
 let ws = null;
 let wsReconnectTimer = null;
 let wsPingTimer = null;

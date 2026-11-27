@@ -77,6 +77,31 @@ static PowerPreset gPresets[PRESET_COUNT];
 static VescLimits gLiveVescLimits;
 static volatile bool gVescLimitsRead = false;
 
+static String sanitizeUtf8(const String& s, size_t maxBytes) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(s.c_str());
+    size_t len = s.length();
+    size_t i = 0;
+    size_t validEnd = 0;
+    while (i < len && i < maxBytes) {
+        uint8_t c = p[i];
+        size_t need = 1;
+        if ((c & 0x80) == 0x00)      need = 1;
+        else if ((c & 0xE0) == 0xC0) need = 2;
+        else if ((c & 0xF0) == 0xE0) need = 3;
+        else if ((c & 0xF8) == 0xF0) need = 4;
+        else break;
+        if (i + need > len || i + need > maxBytes) break;
+        bool ok = true;
+        for (size_t k = 1; k < need; ++k) {
+            if ((p[i + k] & 0xC0) != 0x80) { ok = false; break; }
+        }
+        if (!ok) break;
+        i += need;
+        validEnd = i;
+    }
+    return s.substring(0, validEnd);
+}
+
 void loadPresets() {
     Preferences p;
     p.begin("kv40_pre", true);
@@ -84,7 +109,10 @@ void loadPresets() {
         char k[16];
         const PowerPreset& d = DEFAULT_PRESETS[i];
         snprintf(k, sizeof(k), "p%u_nm", static_cast<unsigned>(i));
-        gPresets[i].name        = p.getString(k, d.name);
+        String rawNm = p.getString(k, d.name);
+        String cleanNm = sanitizeUtf8(rawNm, 30);
+        // 既存のUTF-8途中切断データが残っていた場合は既定名へ自動復元
+        gPresets[i].name = (cleanNm.length() != rawNm.length() || cleanNm.isEmpty()) ? d.name : cleanNm;
         snprintf(k, sizeof(k), "p%u_vm", static_cast<unsigned>(i));
         gPresets[i].vescMotA    = constrain(p.getFloat(k, d.vescMotA), 5.0f, 55.0f);
         snprintf(k, sizeof(k), "p%u_vb", static_cast<unsigned>(i));
@@ -112,7 +140,7 @@ void savePresetSlot(size_t i, const PowerPreset& pr) {
     p.begin("kv40_pre", false);
     char k[16];
     snprintf(k, sizeof(k), "p%u_nm", static_cast<unsigned>(i));
-    p.putString(k, pr.name.substring(0, 20));
+    p.putString(k, sanitizeUtf8(pr.name, 30));
     snprintf(k, sizeof(k), "p%u_vm", static_cast<unsigned>(i));
     p.putFloat(k, constrain(pr.vescMotA, 5.0f, 55.0f));
     snprintf(k, sizeof(k), "p%u_vb", static_cast<unsigned>(i));
@@ -284,6 +312,67 @@ static uint32_t gLastActivityMs = 0;
 static bool gHasActivityEver = false;
 static String gActiveSsid;
 static String gActivePass;
+static volatile bool gApReady = false;
+static volatile bool gNetReady = false;
+static volatile bool gHttpReady = false;
+static volatile bool gWifiScanInProgress = false;
+static volatile bool gStaReconnectReq = false;
+static volatile bool gPendingWifiConnect = false;
+static uint32_t gPendingWifiAtMs = 0;
+static uint32_t gManualConnectUntilMs = 0;
+static String gPendingWifiSsid;
+static String gPendingWifiPass;
+static SemaphoreHandle_t gWifiMutex = nullptr;
+
+struct CachedNet {
+    String ssid;
+    int32_t rssi;
+    int32_t ch;
+    bool enc;
+};
+static CachedNet gCachedNets[16];
+static size_t gCachedNetCount = 0;
+
+static void storeScanResults(int n) {
+    if (n < 0) return;
+    CachedNet tmp[24];
+    size_t cnt = 0;
+    for (int i = 0; i < n; ++i) {
+        String s = WiFi.SSID(i);
+        if (s.isEmpty()) continue;
+        int32_t rssi = WiFi.RSSI(i);
+        int32_t ch   = WiFi.channel(i);
+        bool enc     = (WiFi.encryptionType(i) != WIFI_AUTH_OPEN);
+        bool merged = false;
+        for (size_t k = 0; k < cnt; ++k) {
+            if (tmp[k].ssid == s) {
+                if (rssi > tmp[k].rssi) {
+                    tmp[k].rssi = rssi;
+                    tmp[k].ch   = ch;
+                    tmp[k].enc  = enc;
+                }
+                merged = true;
+                break;
+            }
+        }
+        if (!merged && cnt < 24) {
+            tmp[cnt++] = { s, rssi, ch, enc };
+        }
+    }
+    for (size_t i = 0; i < cnt; ++i) {
+        for (size_t j = i + 1; j < cnt; ++j) {
+            if (tmp[j].rssi > tmp[i].rssi) {
+                CachedNet sw = tmp[i];
+                tmp[i] = tmp[j];
+                tmp[j] = sw;
+            }
+        }
+    }
+    gCachedNetCount = min<size_t>(cnt, 16);
+    for (size_t i = 0; i < gCachedNetCount; ++i) {
+        gCachedNets[i] = tmp[i];
+    }
+}
 static SemaphoreHandle_t gVescUartMutex = nullptr;
 static SemaphoreHandle_t gLogMutex = nullptr;
 static volatile bool gOtaInProgress = false;
@@ -749,7 +838,13 @@ String buildHudJson(const TelemetryFrame& f) {
     doc["tamp"]  = r1(gCfg.testAmps);
     doc["minv"]  = (gVescMotorInvert >= 0) ? gVescMotorInvert : (gCfg.motorInvert ? 1 : 0);
     doc["hrot"]  = gCfg.hudRot;
-    doc["ssid"]  = gActiveSsid;
+    bool staOk = (WiFi.status() == WL_CONNECTED);
+    doc["ssid"]  = staOk ? WiFi.SSID() : String(FALLBACK_AP_SSID);
+    doc["wst"]   = staOk ? 2 : (gApReady ? 1 : 0);
+    doc["wssid"] = staOk ? WiFi.SSID() : String("");
+    doc["wip"]   = staOk ? WiFi.localIP().toString() : String("");
+    doc["wrssi"] = staOk ? WiFi.RSSI() : 0;
+    doc["apn"]   = WiFi.softAPgetStationNum();
     doc["brg"]   = gVescBridgeActive ? 1 : 0;
     doc["mode"]  = f.driveMode;
     doc["cut"]   = f.softCut ? 1 : 0;
@@ -1045,24 +1140,27 @@ void controlAndTelemetryTask(void* param) {
 
             if (now - lastDiagMs >= 1000) {
                 lastDiagMs = now;
-                const char* wifiSt = (WiFi.getMode() == WIFI_AP) ? "AP"
-                                   : (WiFi.status() == WL_CONNECTED ? "STA" : "DISC");
+                bool staOk = (WiFi.status() == WL_CONNECTED);
+                const char* wifiSt = staOk ? (gApReady ? "AP+STA" : "STA") : (gApReady ? "AP" : "DISC");
                 const char* upSt   = (cm == 1) ? "ON" : (cm == 2 ? "OFF" : "AUTO");
-                String wifiIp = (WiFi.getMode() == WIFI_AP) ? WiFi.softAPIP().toString()
-                              : (WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("0.0.0.0"));
-                char diagBuf[320];
+                String staIp = staOk ? WiFi.localIP().toString() : String("0.0.0.0");
+                String apIp  = gApReady ? WiFi.softAPIP().toString() : String("0.0.0.0");
+                String curSsid = staOk ? WiFi.SSID() : String(FALLBACK_AP_SSID);
+                char diagBuf[384];
                 snprintf(
                     diagBuf, sizeof(diagBuf),
-                    "[DIAG] VESC:%s(RX=%d/TX=%d brg=%d) Vbat=%.2fV Ibat=%.2fA Imot=%.2fA Temp=%.1fC Thr=%.0f%%(%.2fV vesc=%.2fV g7=%.2fV/%u) Flt=%u | CAM:%s(pid=0x%04x) | GPS:fix=%d sat=%u rx=%lu | IMU:ax=%.2f ay=%.2f az=%.2f | WiFi:%s(%s) IP=%s WS=%u UP=%s(%d) PIT=%lu/%lu(http=%d q=%u)",
+                    "[DIAG] VESC:%s(RX=%d/TX=%d brg=%d) Vbat=%.2fV Ibat=%.2fA Imot=%.2fA Temp=%.1fC Thr=%.0f%%(%.2fV vesc=%.2fV g7=%.2fV/%u) Flt=%u | CAM:%s(pid=0x%04x) | GPS:fix=%d sat=%u rx=%lu | IMU:ax=%.2f ay=%.2f az=%.2f | WiFi:%s(%s) IP=%s AP=%s(%u) RSSI=%d WS=%u UP=%s(%d) PIT=%lu/%lu(http=%d q=%u) HEAP=%u/%u",
                     f.vescOk ? "OK" : "NO", gVescRxPin, gVescTxPin, gVescBridgeActive ? 1 : 0,
                     f.vBat, f.iBat, f.iMot, f.tempFet, f.throttleNorm * 100.0f, f.throttleVolt, f.vescAdcVolt, f.mcuAdcVolt, static_cast<unsigned>(gLatestRawAdc), f.fault,
                     gCamReady ? "OK" : "ERR", gCamPid,
                     f.gpsFix ? 1 : 0, static_cast<unsigned>(f.sats), static_cast<unsigned long>(gps.charsProcessed()),
                     f.ax, f.ay, f.az,
-                    wifiSt, gActiveSsid.c_str(), wifiIp.c_str(), static_cast<unsigned>(wsServer.connectedClients()),
+                    wifiSt, curSsid.c_str(), staIp.c_str(), apIp.c_str(), static_cast<unsigned>(WiFi.softAPgetStationNum()), staOk ? WiFi.RSSI() : 0,
+                    static_cast<unsigned>(wsServer.connectedClients()),
                     upSt, gCloudActive ? 1 : 0,
                     static_cast<unsigned long>(gPitSentOk), static_cast<unsigned long>(gPitTotal),
-                    static_cast<int>(gPitLastHttp), static_cast<unsigned>(ringGetCount())
+                    static_cast<int>(gPitLastHttp), static_cast<unsigned>(ringGetCount()),
+                    static_cast<unsigned>(ESP.getFreeHeap() / 1024), static_cast<unsigned>(ESP.getMinFreeHeap() / 1024)
                 );
                 if (gLogMutex && xSemaphoreTake(gLogMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
                     gLastDiagLine = diagBuf;
@@ -1101,16 +1199,28 @@ void cloudUplinkTask(void* param) {
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
-        if (WiFi.getMode() == WIFI_STA && WiFi.status() != WL_CONNECTED) {
+        if (WiFi.status() != WL_CONNECTED) {
             if (httpReady) {
                 http.end();
                 httpReady = false;
             }
-            if (millis() - lastReconnectTryMs >= 5000 && gActiveSsid.length() > 0) {
+            // APへ端末が接続中の間はバックグラウンド再スキャンを抑止しAPの途切れを防ぐ
+            // 明示的な再接続要求(gStaReconnectReq)またはAP接続台数0のときのみ15秒周期で試行
+            bool apBusy = (WiFi.softAPgetStationNum() > 0);
+            bool manualReq = gStaReconnectReq;
+            bool inManualGrace = (gManualConnectUntilMs > 0 && static_cast<int32_t>(gManualConnectUntilMs - millis()) > 0);
+            if (!gWifiScanInProgress && !gPendingWifiConnect && !inManualGrace && gActiveSsid.length() > 0 &&
+                (manualReq || (!apBusy && millis() - lastReconnectTryMs >= 15000))) {
+                gStaReconnectReq = false;
                 lastReconnectTryMs = millis();
-                Serial.printf("[WiFi] Disconnected -> Reconnecting to %s...\n", gActiveSsid.c_str());
-                WiFi.disconnect(false);
-                WiFi.begin(gActiveSsid.c_str(), gActivePass.c_str());
+                if (gWifiMutex && xSemaphoreTake(gWifiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+                    String targetSsid = gActiveSsid;
+                    String targetPass = gActivePass;
+                    Serial.printf("[WiFi] Reconnecting STA to %s...\n", targetSsid.c_str());
+                    WiFi.disconnect(false);
+                    WiFi.begin(targetSsid.c_str(), targetPass.c_str());
+                    xSemaphoreGive(gWifiMutex);
+                }
             }
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
@@ -1334,13 +1444,15 @@ void setup() {
     analogReadResolution(12);
     pinMode(PIN_THROTTLE_ADC, INPUT);
 
-    WiFi.mode(WIFI_STA);
+    gWifiMutex = xSemaphoreCreateMutex();
+    // 常時 AP+STA 同時稼働 (SoftAPを常に維持しつつSTA自動接続・AP利用中の裏再スキャンを抑止)
+    WiFi.mode(WIFI_AP_STA);
     WiFi.setSleep(false);
-    WiFi.setAutoReconnect(true);
-    WiFi.setTxPower(WIFI_POWER_15dBm); // AtomS3Rの瞬間電流スパイクによるWi-Fi切断を防止
+    WiFi.setAutoReconnect(false);
 
     // 周囲の2.4GHz SSIDをスキャンし、NVS優先SSID + 登録済み既知Wi-Fiリストから自動接続
     int nScan = WiFi.scanNetworks();
+    storeScanResults(nScan);
     String scannedSsids[32];
     int scannedCount = min(max(nScan, 0), 32);
     Serial.printf("[WiFi] Scanned %d 2.4GHz networks:\n", nScan);
@@ -1377,13 +1489,13 @@ void setup() {
         }
     }
 
-    String candSsid[KNOWN_WIFI_COUNT + 1];
-    String candPass[KNOWN_WIFI_COUNT + 1];
+    String candSsid[KNOWN_WIFI_COUNT + 2];
+    String candPass[KNOWN_WIFI_COUNT + 2];
     size_t candCount = 0;
     auto pushCand = [&](const String& s, const String& p) {
-        if (s.isEmpty() || candCount >= KNOWN_WIFI_COUNT + 1) return;
+        if (s.isEmpty() || candCount >= KNOWN_WIFI_COUNT + 2) return;
         for (size_t k = 0; k < candCount; ++k) {
-            if (candSsid[k] == s) return;
+            if (candSsid[k] == s && candPass[k] == p) return;
         }
         candSsid[candCount] = s;
         candPass[candCount] = p;
@@ -1422,24 +1534,30 @@ void setup() {
         delay(150);
     }
 
+    if (!staConnected) {
+        // 未接続時の再接続先候補をNVS設定へ戻す
+        gActiveSsid = gCfg.ssid;
+        gActivePass = gCfg.pass;
+    }
+
+    // STA接続結果にかかわらず管理用 SoftAP を常時起動（STA接続済みの場合は同チャンネルで同期）
+    gApReady = WiFi.softAP(FALLBACK_AP_SSID, FALLBACK_AP_PASS);
+    WiFi.setTxPower(WIFI_POWER_15dBm); // AtomS3Rの瞬間電流スパイクによるWi-Fi切断を防止
+    gNetReady = staConnected || gApReady;
     if (staConnected) {
-        String msg = "[WiFi] STA Connected: " + gActiveSsid + " IP=" + WiFi.localIP().toString();
+        String msg = "[WiFi] STA Connected: " + gActiveSsid + " IP=" + WiFi.localIP().toString()
+                   + " | AP=" + String(FALLBACK_AP_SSID) + "(" + WiFi.softAPIP().toString() + ")";
         Serial.println("\n" + msg + " (http://kv40.local/)");
         appendWebLog(msg);
-        if (MDNS.begin("kv40")) {
-            MDNS.addService("http", "tcp", 80);
-            MDNS.addService("vesc", "tcp", VESC_TCP_PORT);
-            Serial.println("[mDNS] Started: http://kv40.local/");
-        }
     } else {
-        gActiveSsid = FALLBACK_AP_SSID;
-        gActivePass = FALLBACK_AP_PASS;
-        Serial.println("\n[WiFi] STA failed -> Starting Fallback AP");
-        WiFi.mode(WIFI_AP);
-        WiFi.softAP(FALLBACK_AP_SSID, FALLBACK_AP_PASS);
-        String msg = "[WiFi] AP Ready: " + String(FALLBACK_AP_SSID) + " IP=" + WiFi.softAPIP().toString();
-        Serial.println(msg);
+        String msg = "[WiFi] STA Offline | AP Ready: " + String(FALLBACK_AP_SSID) + " IP=" + WiFi.softAPIP().toString();
+        Serial.println("\n" + msg);
         appendWebLog(msg);
+    }
+    if (MDNS.begin("kv40")) {
+        MDNS.addService("http", "tcp", 80);
+        MDNS.addService("vesc", "tcp", VESC_TCP_PORT);
+        Serial.println("[mDNS] Started: http://kv40.local/");
     }
 
     // lwIP TCP/IPスタック起動完了後にPort 81 MJPEGストリームサーバーを起動
@@ -1557,12 +1675,103 @@ void setup() {
             po["normA"]       = r1(gPresets[i].normA);
             po["fullA"]       = r1(gPresets[i].fullA);
         }
-        doc["activeSsid"] = gActiveSsid;
-        doc["ip"]         = (WiFi.getMode() == WIFI_AP) ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
-        doc["vescPort"]   = VESC_TCP_PORT;
+        bool staOk = (WiFi.status() == WL_CONNECTED);
+        doc["activeSsid"]   = staOk ? WiFi.SSID() : String(FALLBACK_AP_SSID);
+        doc["ip"]           = staOk ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+        doc["staConnected"] = staOk;
+        doc["staSsid"]      = staOk ? WiFi.SSID() : String("");
+        doc["staIp"]        = staOk ? WiFi.localIP().toString() : String("");
+        doc["staRssi"]      = staOk ? WiFi.RSSI() : 0;
+        doc["apSsid"]       = FALLBACK_AP_SSID;
+        doc["apIp"]         = WiFi.softAPIP().toString();
+        doc["apClients"]    = WiFi.softAPgetStationNum();
+        doc["freeHeap"]     = ESP.getFreeHeap();
+        doc["minFreeHeap"]  = ESP.getMinFreeHeap();
+        doc["vescPort"]     = VESC_TCP_PORT;
         String out;
         serializeJson(doc, out);
         httpServer.sendHeader("Access-Control-Allow-Origin", "*");
+        httpServer.send(200, "application/json", out);
+    });
+    httpServer.on("/api/wifi/scan", HTTP_GET, []() {
+        httpServer.sendHeader("Access-Control-Allow-Origin", "*");
+        if (gOtaInProgress) {
+            httpServer.send(409, "application/json", "{\"ok\":false,\"msg\":\"OTA中\"}");
+            return;
+        }
+        bool cachedOnly = (httpServer.arg("cached") == "1");
+        bool scanning = false;
+        if (!cachedOnly) {
+            int st = WiFi.scanComplete();
+            if (st == WIFI_SCAN_RUNNING) {
+                scanning = true;
+            } else if (st >= 0) {
+                storeScanResults(st);
+                WiFi.scanDelete();
+                gWifiScanInProgress = false;
+                scanning = false;
+            } else {
+                // 非同期スキャンを開始して即応答（AP接続中のHTTPタイムアウトを防止）
+                if (gWifiMutex && xSemaphoreTake(gWifiMutex, pdMS_TO_TICKS(300)) == pdTRUE) {
+                    gWifiScanInProgress = true;
+                    WiFi.scanNetworks(true, false, false, 120);
+                    xSemaphoreGive(gWifiMutex);
+                    scanning = true;
+                }
+            }
+        }
+        JsonDocument doc;
+        doc["ok"]       = true;
+        doc["scanning"] = scanning;
+        JsonArray arr = doc["nets"].to<JsonArray>();
+        for (size_t i = 0; i < gCachedNetCount; ++i) {
+            JsonObject o = arr.add<JsonObject>();
+            o["ssid"] = gCachedNets[i].ssid;
+            o["rssi"] = gCachedNets[i].rssi;
+            o["ch"]   = gCachedNets[i].ch;
+            o["enc"]  = gCachedNets[i].enc;
+        }
+        String out;
+        serializeJson(doc, out);
+        httpServer.send(200, "application/json", out);
+    });
+    httpServer.on("/api/wifi/connect", HTTP_POST, []() {
+        httpServer.sendHeader("Access-Control-Allow-Origin", "*");
+        if (gOtaInProgress) {
+            httpServer.send(409, "application/json", "{\"ok\":false,\"msg\":\"OTA中\"}");
+            return;
+        }
+        JsonDocument doc;
+        if (deserializeJson(doc, httpServer.arg("plain")) != DeserializationError::Ok) {
+            httpServer.send(400, "application/json", "{\"ok\":false,\"msg\":\"Invalid JSON\"}");
+            return;
+        }
+        String ssid = doc["ssid"] | "";
+        String pass = doc["pass"] | "";
+        ssid.trim();
+        if (ssid.isEmpty()) {
+            httpServer.send(400, "application/json", "{\"ok\":false,\"msg\":\"SSIDが空です\"}");
+            return;
+        }
+        gCfg.ssid = ssid;
+        gCfg.pass = pass;
+        saveConfig(gCfg);
+        // AP接続中のスマホへ先に200 OKを返してから300ms後に非同期でSTA切替を実行
+        gPendingWifiSsid      = ssid;
+        gPendingWifiPass      = pass;
+        gPendingWifiAtMs      = millis() + 300;
+        gManualConnectUntilMs = millis() + 12000;
+        gPendingWifiConnect   = true;
+        appendWebLog("[WiFi] Queued STA connect: " + ssid);
+
+        JsonDocument res;
+        res["ok"]      = true;
+        res["pending"] = true;
+        res["ssid"]    = ssid;
+        res["apIp"]    = WiFi.softAPIP().toString();
+        res["msg"]     = "保存完了。STA切替を開始します...";
+        String out;
+        serializeJson(res, out);
         httpServer.send(200, "application/json", out);
     });
     httpServer.on("/api/config", HTTP_POST, []() {
@@ -1795,6 +2004,17 @@ void setup() {
                     vescTcpClient.stop();
                     gVescBridgeActive = false;
                 }
+                // フラッシュ書込中のcam_taskスタック溢れ(EV-EOF-OVF)を防止するためカメラとストリームを停止
+                if (streamHttpd) {
+                    httpd_stop(streamHttpd);
+                    streamHttpd = nullptr;
+                }
+                if (gCamReady) {
+                    gCamReady = false;
+                    delay(60);
+                    esp_camera_deinit();
+                    digitalWrite(CAM_PIN_POWER, HIGH);
+                }
                 appendWebLog("[OTA] Start: " + upload.filename);
                 Serial.printf("[OTA] Start: %s\n", upload.filename.c_str());
                 if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
@@ -1825,6 +2045,7 @@ void setup() {
         }
     );
     httpServer.begin();
+    gHttpReady = true;
 
     wsServer.begin();
     wsServer.onEvent(onWsEvent);
@@ -1845,9 +2066,23 @@ void loop() {
         ESP.restart();
     }
 
-    if (!gOtaConfirmed && millis() > 10000) {
+    // 非同期Wi-Fi切替リクエストをHTTP応答完了後に実行
+    if (gPendingWifiConnect && millis() >= gPendingWifiAtMs) {
+        gPendingWifiConnect = false;
+        if (gWifiMutex && xSemaphoreTake(gWifiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+            gActiveSsid = gPendingWifiSsid;
+            gActivePass = gPendingWifiPass;
+            Serial.printf("[WiFi] Async switching STA to %s...\n", gActiveSsid.c_str());
+            WiFi.disconnect(false);
+            WiFi.begin(gActiveSsid.c_str(), gActivePass.c_str());
+            xSemaphoreGive(gWifiMutex);
+        }
+    }
+
+    if (!gOtaConfirmed && gNetReady && gHttpReady && millis() > 10000) {
         gOtaConfirmed = true;
         esp_ota_mark_app_valid_cancel_rollback();
+        appendWebLog("[OTA] Firmware confirmed (net+http ok)");
     }
 
     // VESC Tool 用 透過 TCP <-> UART2 ブリッジ (Port 65102)

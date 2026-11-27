@@ -29,6 +29,13 @@ input{background:#0b0f14;border:1px solid var(--border);color:var(--text);paddin
 button{background:#1b2838;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 12px;font-size:13px;font-weight:700;cursor:pointer;}
 button:hover{border-color:var(--accent);}
 button.primary{background:#0ea5e9;border-color:#38bdf8;color:#04111a;}
+.rider-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px;}
+.rider-links{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+.rlink{display:inline-flex;align-items:center;gap:4px;background:#102536;color:var(--accent);border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:12px;font-weight:700;text-decoration:none;font-family:monospace;}
+.rlink:hover{border-color:var(--accent);}
+.rlink.ota{background:#1b2838;color:var(--warn);}
+.rider-ip-grp{display:flex;flex-wrap:wrap;gap:5px;align-items:center;}
+.rider-ip-grp input{width:155px;padding:5px 8px;font-size:12px;font-family:monospace;}
 .alert{display:none;background:rgba(239,68,68,.9);color:#fff;padding:8px 14px;border-radius:8px;font-weight:700;margin-bottom:10px;}
 
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px;}
@@ -72,6 +79,22 @@ button.primary{background:#0ea5e9;border-color:#38bdf8;color:#04111a;}
     <span id="localBadge" style="font-size:11px;font-family:monospace;color:var(--ok);">LOCAL DB: 0</span>
   </div>
 </header>
+
+<div class="rider-bar">
+  <div class="rider-links">
+    <span style="color:var(--muted);font-weight:700;">車載ライダーPWA:</span>
+    <a class="rlink" href="http://192.168.4.1/" target="_blank" rel="noopener">AP直結 (192.168.4.1)</a>
+    <a class="rlink" href="http://kv40.local/" target="_blank" rel="noopener">同一LAN mDNS (kv40.local)</a>
+    <a class="rlink ota" href="http://192.168.4.1/update" target="_blank" rel="noopener">AP OTA</a>
+    <a class="rlink ota" href="http://kv40.local/update" target="_blank" rel="noopener">mDNS OTA</a>
+  </div>
+  <div class="rider-ip-grp">
+    <span style="color:var(--muted);">LAN IP直指定:</span>
+    <input id="riderIp" type="text" placeholder="192.168.x.x" autocomplete="off">
+    <button onclick="openRiderIp('/')">HUDを開く</button>
+    <button onclick="openRiderIp('/update')" style="color:var(--warn);">OTA</button>
+  </div>
+</div>
 
 <div id="alertBox" class="alert"></div>
 

@@ -79,9 +79,12 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
 .thr-bar{height:6px;background:#0b0f14;border:1px solid var(--border);border-radius:4px;overflow:hidden;margin:2px 0;}
 .thr-fill{height:100%;width:0%;background:var(--ok);transition:width .1s linear,background .15s;}
 
-.status-bar{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:4px 10px;display:flex;align-items:center;justify-content:space-between;font-size:12px;font-family:monospace;}
-.leds{display:flex;gap:10px;align-items:center;}
-.led{display:inline-flex;align-items:center;gap:4px;font-weight:700;}
+.status-bar{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:4px 8px;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;font-family:monospace;}
+.leds{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+.led{display:inline-flex;align-items:center;gap:4px;font-weight:700;white-space:nowrap;}
+.wifi-list{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;max-height:92px;overflow-y:auto;}
+.wifi-chip{background:#102536;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:3px 7px;font-size:11px;font-family:monospace;cursor:pointer;}
+.wifi-chip:active{border-color:var(--accent);}
 .dot{width:9px;height:9px;border-radius:50%;background:#475569;display:inline-block;}
 .dot.ok{background:var(--ok);box-shadow:0 0 6px var(--ok);}
 .dot.warn{background:var(--warn);box-shadow:0 0 6px var(--warn);}
@@ -178,6 +181,7 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
     <div class="status-bar">
       <div class="leds">
         <span class="led"><i id="dWs" class="dot"></i>WS</span>
+        <span id="ledNet" class="led" style="cursor:pointer;" onclick="openCfg()" title="Wi-Fi設定"><i id="dNet" class="dot"></i>NET:<b id="vNet">--</b></span>
         <span class="led"><i id="dVesc" class="dot"></i>VESC</span>
         <span class="led"><i id="dGps" class="dot"></i>GPS:<b id="vSat">0</b></span>
         <span class="led"><i id="dPit" class="dot"></i>PIT:<b id="vPit">IDLE</b></span>
@@ -185,7 +189,10 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
       <div style="display:flex;align-items:center;gap:5px;">
         <button id="btnRot" class="btn" style="padding:3px 6px;font-size:11px;" onclick="cycleRot()">↻AUTO</button>
         <button id="btnCloud" class="btn" style="padding:3px 7px;font-size:11px;" onclick="cycleCloud()">UP:AUTO</button>
-        <span id="vIp" style="color:var(--muted)">--</span>
+        <div style="display:flex;flex-direction:column;align-items:flex-end;line-height:1.1;cursor:pointer;" onclick="openCfg()" title="Wi-Fi設定を開く">
+          <span id="vSsid" style="font-size:10px;color:var(--accent);max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">--</span>
+          <span id="vIp" style="font-size:10px;color:var(--muted);">--</span>
+        </div>
         <button class="btn" style="padding:3px 8px;font-size:12px;" onclick="openCfg()">⚙</button>
       </div>
     </div>
@@ -220,8 +227,16 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
       </div>
     </div>
     <div class="m-grid">
-      <label class="m-full">Wi-Fi SSID (優先接続)<input id="cSsid"></label>
-      <label class="m-full">Wi-Fi パスワード<input id="cPass" type="password"></label>
+      <label class="m-full">Wi-Fi SSID (親ルーター / テザリング 2.4GHz)<input id="cSsid" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+      <label class="m-full">Wi-Fi パスワード<input id="cPass" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+      <div class="m-full" style="background:#0b0f14;border:1px solid var(--border);border-radius:6px;padding:6px 8px;">
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button id="btnWifiScan" type="button" class="btn" style="flex:1;padding:5px;" onclick="scanWifi()">周囲2.4GHzスキャン</button>
+          <button id="btnWifiConn" type="button" class="btn active" style="flex:1;padding:5px;" onclick="connectWifiNow()">Wi-Fi保存＆即時接続</button>
+        </div>
+        <div id="cWifiSt" style="font-family:monospace;font-size:11px;color:var(--muted);margin-top:4px;">AP(KV40-HUD)は常時維持されます</div>
+        <div id="cWifiList" class="wifi-list"></div>
+      </div>
       <label class="m-full">Cloudflare Ingest URL<input id="cUrl"></label>
       <label>認証キー (X-KV40-Key)<input id="cKey"></label>
       <label>車両ID<input id="cVeh"></label>
@@ -592,13 +607,110 @@ async function openCfg(){
     if(preSt){ preSt.style.color = 'var(--ok)'; preSt.textContent = 'VESC実測値表示中'; }
     const netEl = document.getElementById('cNetInfo');
     if(netEl){
-      netEl.textContent = 'Wi-Fi: ' + (c.activeSsid || '--') + ' | IP: ' + (c.ip || location.hostname)
+      const staLine = c.staConnected
+        ? ('STA: ' + (c.staSsid || '--') + ' (' + (c.staIp || '--') + ' ' + (c.staRssi ?? 0) + 'dBm)')
+        : 'STA: 未接続';
+      const apLine = 'AP: ' + (c.apSsid || 'KV40-HUD') + ' (' + (c.apIp || '192.168.4.1') + ' / ' + (c.apClients ?? 0) + '台)';
+      const heapLine = (c.freeHeap !== undefined) ? (' | HEAP:' + Math.round(c.freeHeap/1024) + 'KB(min ' + Math.round((c.minFreeHeap||0)/1024) + 'KB)') : '';
+      netEl.textContent = staLine + ' | ' + apLine + heapLine
         + ' | VESC: ' + (c.vescMotA ?? '--') + 'A/' + (c.vescBatA ?? '--') + 'A Cut ' + (c.vescCutStart ?? '--') + '-' + (c.vescCutEnd ?? '--') + 'V | DIR:' + (c.motorInvert === false ? 'STD(0)' : 'INV(1)');
     }
+    loadCachedWifi();
   }catch(e){}
   document.getElementById('cfgModal').classList.add('open');
 }
 function closeCfg(){ document.getElementById('cfgModal').classList.remove('open'); }
+function renderWifiList(nets){
+  const lst = document.getElementById('cWifiList');
+  const st  = document.getElementById('cWifiSt');
+  if(!lst) return;
+  lst.innerHTML = '';
+  if(!Array.isArray(nets) || !nets.length) return;
+  nets.forEach(n => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'wifi-chip';
+    b.textContent = n.ssid + ' (' + n.rssi + 'dBm ch' + n.ch + ')';
+    b.onclick = () => {
+      document.getElementById('cSsid').value = n.ssid;
+      if(st){ st.style.color = 'var(--accent)'; st.textContent = '選択: ' + n.ssid + ' (パスワード確認後に即時接続)'; }
+    };
+    lst.appendChild(b);
+  });
+}
+async function loadCachedWifi(){
+  try{
+    const r = await fetch('/api/wifi/scan?cached=1');
+    const j = await r.json();
+    if(j.ok && Array.isArray(j.nets) && j.nets.length){
+      renderWifiList(j.nets);
+      const st = document.getElementById('cWifiSt');
+      if(st){ st.style.color = 'var(--muted)'; st.textContent = '検出済 ' + j.nets.length + '件 (タップでSSID入力 / 再スキャン可)'; }
+    }
+  }catch(e){}
+}
+async function scanWifi(){
+  const btn = document.getElementById('btnWifiScan');
+  const st  = document.getElementById('cWifiSt');
+  if(btn) btn.disabled = true;
+  if(st){ st.style.color = 'var(--warn)'; st.textContent = '2.4GHz非同期スキャン中...'; }
+  try{
+    for(let tries = 0; tries < 10; tries++){
+      const r = await fetch('/api/wifi/scan');
+      const j = await r.json();
+      if(j.ok && Array.isArray(j.nets) && j.nets.length) renderWifiList(j.nets);
+      if(j.ok && !j.scanning){
+        if(st){ st.style.color = 'var(--ok)'; st.textContent = (j.nets ? j.nets.length : 0) + '件検出 (タップでSSID入力)'; }
+        break;
+      }
+      await new Promise(res => setTimeout(res, 700));
+    }
+  }catch(e){
+    if(st){ st.style.color = 'var(--warn)'; st.textContent = 'スキャン一時断: もう一度押すと結果を取得できます'; }
+  }
+  if(btn) btn.disabled = false;
+}
+async function connectWifiNow(){
+  const ssid = (document.getElementById('cSsid').value || '').trim();
+  const pass = document.getElementById('cPass').value || '';
+  const btn  = document.getElementById('btnWifiConn');
+  const st   = document.getElementById('cWifiSt');
+  if(!ssid){ if(st){ st.style.color = 'var(--err)'; st.textContent = 'SSIDを入力してください'; } return; }
+  if(btn) btn.disabled = true;
+  if(st){ st.style.color = 'var(--warn)'; st.textContent = ssid + ' へ保存＆切替要求中...'; }
+  try{
+    const r = await fetch('/api/wifi/connect', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ssid, pass})});
+    const j = await r.json();
+    if(!j.ok){
+      if(st){ st.style.color = 'var(--err)'; st.textContent = 'エラー: ' + (j.msg || 'ERR'); }
+      if(btn) btn.disabled = false;
+      return;
+    }
+    if(st){ st.style.color = 'var(--warn)'; st.textContent = 'NVS保存済。' + ssid + ' への接続結果を確認中...'; }
+    let connected = false;
+    for(let i = 0; i < 8; i++){
+      await new Promise(res => setTimeout(res, 1200));
+      try{
+        const cr = await fetch('/api/config');
+        const c = await cr.json();
+        if(c.staConnected && c.staSsid === ssid){
+          connected = true;
+          if(st){ st.style.color = 'var(--ok)'; st.textContent = 'STA接続成功: ' + c.staSsid + ' (' + c.staIp + ' ' + c.staRssi + 'dBm)'; }
+          const netEl = document.getElementById('cNetInfo');
+          if(netEl) netEl.textContent = 'STA: ' + c.staSsid + ' (' + c.staIp + ' ' + c.staRssi + 'dBm) | AP: ' + (c.apSsid || 'KV40-HUD') + ' (' + (c.apIp || '192.168.4.1') + ')';
+          break;
+        }
+      }catch(e){}
+    }
+    if(!connected && st){
+      st.style.color = 'var(--warn)';
+      st.textContent = '切替実行済(応答待ちタイムアウト): 下部NETランプとSSID表示を確認してください';
+    }
+  }catch(e){
+    if(st){ st.style.color = 'var(--err)'; st.textContent = '送信エラー: 接続状態を確認して再試行してください'; }
+  }
+  if(btn) btn.disabled = false;
+}
 async function runHallDetect(){
   if(!confirm('車輪が数秒間ゆっくり動きます。後輪が浮いて安全であることを確認し、ホールセンサー再同定を実行しますか？')) return;
   const btn = document.getElementById('btnHallDet');
@@ -745,6 +857,23 @@ function connectWs(){
     bCut.className = cut ? 'btn cut-on' : 'btn';
 
     setDot('dVesc', d.brg ? 'warn' : (d.vok ? 'ok' : 'err'));
+    if(d.wst !== undefined){
+      const netEl = document.getElementById('vNet');
+      const ledNet = document.getElementById('ledNet');
+      if(d.wst === 2){
+        setDot('dNet', 'ok');
+        if(netEl) netEl.textContent = 'STA';
+        if(ledNet) ledNet.title = 'STA: ' + (d.wssid || '--') + ' (' + (d.wip || '--') + ' ' + (d.wrssi || 0) + 'dBm) | AP接続:' + (d.apn || 0);
+      } else if(d.wst === 1){
+        setDot('dNet', 'warn');
+        if(netEl) netEl.textContent = 'AP';
+        if(ledNet) ledNet.title = 'APのみ稼働 (192.168.4.1 / ' + (d.apn || 0) + '台) - タップでWi-Fi設定';
+      } else {
+        setDot('dNet', 'err');
+        if(netEl) netEl.textContent = 'OFF';
+        if(ledNet) ledNet.title = 'ネットワーク未接続';
+      }
+    }
     setDot('dGps', d.gfix ? 'ok' : 'warn');
     document.getElementById('vSat').textContent = d.sat;
     if(d.upm !== undefined){
@@ -764,7 +893,20 @@ function connectWs(){
       setDot('dPit', d.pok ? 'ok' : 'warn');
       document.getElementById('vPit').textContent = d.psent + '/' + d.ptot + (d.pq > 5 ? ' Q:' + d.pq : '');
     }
-    document.getElementById('vIp').textContent = location.hostname;
+    const elSsid = document.getElementById('vSsid');
+    if(elSsid){
+      if(d.wst === 2){
+        elSsid.style.color = 'var(--accent)';
+        elSsid.textContent = d.wssid || d.ssid || '--';
+      } else if(d.wst === 1){
+        elSsid.style.color = 'var(--warn)';
+        elSsid.textContent = 'AP:' + (d.ssid || 'KV40-HUD');
+      } else {
+        elSsid.style.color = 'var(--err)';
+        elSsid.textContent = 'OFFLINE';
+      }
+    }
+    document.getElementById('vIp').textContent = (d.wst === 2 && d.wip) ? d.wip : location.hostname;
     if(d.cok !== undefined){
       if(d.cm !== undefined){
         camMode = d.cm;
