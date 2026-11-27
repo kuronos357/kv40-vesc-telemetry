@@ -102,7 +102,11 @@ npx wrangler deploy
 
 ### 3. ピット監視 PWA (`pit-pwa/`)
 
-`pit-pwa/` を Cloudflare Pages へデプロイし、画面上部の Worker URL 欄にデプロイ済み Workers の URL を設定します。
+Cloudflare Pages へデプロイし、画面上部の Worker URL 欄に手順 2 で発行された Workers の URL を入力して接続します。
+
+```bash
+npx wrangler pages deploy pit-pwa --project-name kv40-pit-monitor
+```
 
 ### 4. VESC FOC / Hall 同定 (`tools/`)
 

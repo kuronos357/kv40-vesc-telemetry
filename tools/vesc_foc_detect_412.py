@@ -6,6 +6,7 @@ and instead uses bounded individual detection commands (<= 7.5 A peak).
 """
 import argparse
 import json
+from pathlib import Path
 import socket
 import struct
 import time
@@ -93,7 +94,8 @@ def main():
     ap.add_argument("--rl-max-current", type=float, default=14.0, help="Temp l_current_max so R/L peak <= half (7.0A)")
     ap.add_argument("--duty", type=float, default=0.30)
     ap.add_argument("--erpm-per-sec", type=float, default=1200.0)
-    ap.add_argument("--out-json", default="/home/kuronos357/programming/0_Project/kv40-vesc-telemetry/vesc_backups/detected_leafbike_foc.json")
+    default_out = str(Path(__file__).resolve().parent.parent / "vesc_backups" / "detected_leafbike_foc.json")
+    ap.add_argument("--out-json", default=default_out)
     args = ap.parse_args()
 
     with socket.create_connection((args.host, args.port), timeout=4.0) as s:

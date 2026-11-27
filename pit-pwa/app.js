@@ -8,7 +8,7 @@ const CSV_COLS = [
   "lat", "lon", "gspd", "sat", "ax", "ay", "az", "thr", "mode",
 ];
 
-const DEFAULT_WORKER_URL = "https://kv40-telemetry-worker.kuronos357.workers.dev";
+const DEFAULT_WORKER_URL = "";
 const urlInput = document.getElementById("workerUrl");
 let savedWorkerUrl = localStorage.getItem("kv40_worker_url") || DEFAULT_WORKER_URL;
 if (location.protocol === "https:" && /^http:\/\/(localhost|127\.0\.0\.1)/i.test(savedWorkerUrl)) {
