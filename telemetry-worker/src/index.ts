@@ -138,6 +138,7 @@ export default {
     if (
       (url.pathname === "/api/ingest" ||
         url.pathname === "/api/clear" ||
+        url.pathname === "/api/delete_run" ||
         url.pathname === "/api/config") &&
       request.method === "POST"
     ) {
@@ -170,7 +171,7 @@ export default {
     }
 
     return new Response(
-      JSON.stringify({ service: "kv40-telemetry-worker", storage: "do-sqlite-v3-guarded", status: "ok" }),
+      JSON.stringify({ service: "kv40-telemetry-worker", storage: "do-sqlite-v4-indexed", status: "ok" }),
       { headers: { "Content-Type": "application/json", ...CORS_HEADERS } }
     );
   },
@@ -186,10 +187,11 @@ export class TelemetryHub implements DurableObject {
   constructor(state: DurableObjectState) {
     this.state = state;
     this.sql = state.storage.sql;
-    // Freeプラン10万行/日対策:
-    // 1. AUTOINCREMENTを使わず INTEGER PRIMARY KEY のみ (sqlite_sequence更新を排除し 1 INSERT = 1 row_written に半減)
-    // 2. 1バッチ=1行、コンパクト配列JSON、セカンダリインデックスなし
-    // 3. 旧 run_batches (放置ダミー行) とは分離し rows_read 消費も抑制
+    // Freeプラン10万rows_written/日 & 500万rows_read/日 両立設計:
+    // 1. AUTOINCREMENTを使わず INTEGER PRIMARY KEY のみ
+    // 2. (run_id, id) インデックスでセッション別エクスポート・削除のフルスキャンを排除
+    // 3. runs_meta サマリテーブルで /api/runs や /api/stats の rows_read を全バッチ数 -> セッション数へ圧縮
+    //    (1バッチ書込 = 本体1 + index1 + runs_meta1 = 3 rows_written。40分連続走行でも無料枠の2〜7%)
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS run_batches_v2 (
         id INTEGER PRIMARY KEY,
@@ -197,6 +199,14 @@ export class TelemetryHub implements DurableObject {
         run_id TEXT NOT NULL,
         vehicle TEXT NOT NULL,
         rows_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_batches_run_id ON run_batches_v2(run_id, id);
+      CREATE TABLE IF NOT EXISTS runs_meta (
+        run_id TEXT PRIMARY KEY,
+        vehicle TEXT NOT NULL,
+        batches INTEGER NOT NULL,
+        start_ms INTEGER NOT NULL,
+        end_ms INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS kv_settings (
         k TEXT PRIMARY KEY,
@@ -208,16 +218,35 @@ export class TelemetryHub implements DurableObject {
     if (saved.length > 0 && isValidPersistMode(saved[0].v)) {
       this.persistMode = saved[0].v;
     }
+
+    // 既存データから runs_meta を初回のみバックフィル
+    const migrated = [...this.sql.exec(`SELECT v FROM kv_settings WHERE k = 'runs_meta_v1'`)];
+    if (migrated.length === 0) {
+      this.sql.exec(`
+        INSERT OR REPLACE INTO runs_meta (run_id, vehicle, batches, start_ms, end_ms)
+        SELECT run_id, vehicle, COUNT(*), MIN(rx_ms), MAX(rx_ms)
+        FROM run_batches_v2
+        GROUP BY run_id, vehicle;
+        INSERT INTO kv_settings (k, v) VALUES ('runs_meta_v1', '1')
+        ON CONFLICT(k) DO UPDATE SET v = '1';
+      `);
+    }
   }
 
   private syncDailyWrites(nowMs: number): void {
     const { day, startMs } = getUtcDayInfo(nowMs);
     if (this.dailyDay === day) return;
-    const row = this.sql
-      .exec(`SELECT COUNT(*) AS cnt FROM run_batches_v2 WHERE rx_ms >= ?`, startMs)
-      .one();
+    // 当日アクティブなセッションが runs_meta に無ければフルスキャンせず 0 確定
+    const activeRuns = [...this.sql.exec(`SELECT run_id FROM runs_meta WHERE end_ms >= ?`, startMs)];
+    let batchCount = 0;
+    for (const ar of activeRuns) {
+      const r = this.sql
+        .exec(`SELECT COUNT(*) AS cnt FROM run_batches_v2 WHERE run_id = ? AND rx_ms >= ?`, String(ar.run_id), startMs)
+        .one();
+      batchCount += Number(r?.cnt ?? 0);
+    }
     this.dailyDay = day;
-    this.dailyWrites = Number(row?.cnt ?? 0);
+    this.dailyWrites = batchCount * 3;
   }
 
   private getConfigPayload(nowMs: number) {
@@ -366,7 +395,20 @@ export class TelemetryHub implements DurableObject {
             vehicle,
             JSON.stringify(compactRows)
           );
-          this.dailyWrites += 1;
+          this.sql.exec(
+            `INSERT INTO runs_meta (run_id, vehicle, batches, start_ms, end_ms)
+             VALUES (?, ?, 1, ?, ?)
+             ON CONFLICT(run_id) DO UPDATE SET
+               vehicle = excluded.vehicle,
+               batches = runs_meta.batches + 1,
+               start_ms = MIN(runs_meta.start_ms, excluded.start_ms),
+               end_ms = MAX(runs_meta.end_ms, excluded.end_ms)`,
+            runId,
+            vehicle,
+            rxNow,
+            rxNow
+          );
+          this.dailyWrites += 3;
           persisted = true;
         }
 
@@ -407,12 +449,11 @@ export class TelemetryHub implements DurableObject {
       );
     }
 
-    // 走行セッション(run_id)一覧
+    // 走行セッション(run_id)一覧 (runs_meta から高速取得: rows_read = セッション数のみ)
     if (url.pathname === "/api/runs") {
       const cursor = this.sql.exec(`
-        SELECT run_id, vehicle, COUNT(*) AS batches, MIN(rx_ms) AS start_ms, MAX(rx_ms) AS end_ms
-        FROM run_batches_v2
-        GROUP BY run_id, vehicle
+        SELECT run_id, vehicle, batches, start_ms, end_ms
+        FROM runs_meta
         ORDER BY end_ms DESC
       `);
       return new Response(JSON.stringify({ runs: [...cursor] }), {
@@ -420,14 +461,15 @@ export class TelemetryHub implements DurableObject {
       });
     }
 
-    // 保存統計情報
+    // 保存統計情報 (runs_meta から集計: 全件スキャン回避)
     if (url.pathname === "/api/stats") {
       const row = this.sql
-        .exec(`SELECT COUNT(*) AS batches, MIN(rx_ms) AS first_ms, MAX(rx_ms) AS last_ms FROM run_batches_v2`)
+        .exec(`SELECT COALESCE(SUM(batches), 0) AS batches, COUNT(*) AS run_count, MIN(start_ms) AS first_ms, MAX(end_ms) AS last_ms FROM runs_meta`)
         .one();
       return new Response(
         JSON.stringify({
           ...row,
+          storage: "do-sqlite-v4-indexed",
           ...this.getConfigPayload(nowMs),
         }),
         { headers: { "Content-Type": "application/json", ...CORS_HEADERS } }
@@ -480,6 +522,43 @@ export class TelemetryHub implements DurableObject {
       });
     }
 
+    // 単一セッション個別削除 (X-KV40-Key必須: Google Drive退避確認後の不要セッション整理用)
+    if (url.pathname === "/api/delete_run" && request.method === "POST") {
+      let body: { run_id?: unknown } = {};
+      try {
+        body = (await request.json()) as { run_id?: unknown };
+      } catch {
+        return new Response(JSON.stringify({ ok: false, error: "invalid_json" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+        });
+      }
+      const targetRunId = typeof body.run_id === "string" ? body.run_id.trim() : "";
+      if (!targetRunId) {
+        return new Response(JSON.stringify({ ok: false, error: "missing_run_id" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+        });
+      }
+      const metaRows = [...this.sql.exec(`SELECT batches FROM runs_meta WHERE run_id = ?`, targetRunId)];
+      const deletedBatches = metaRows.length > 0 ? Number(metaRows[0].batches ?? 0) : 0;
+      this.sql.exec(`DELETE FROM run_batches_v2 WHERE run_id = ?`, targetRunId);
+      this.sql.exec(`DELETE FROM runs_meta WHERE run_id = ?`, targetRunId);
+      this.syncDailyWrites(nowMs);
+      // 削除自体も SQLite rows_written を消費するため概算を加算して安全ガードに反映
+      this.dailyWrites += deletedBatches * 2 + 1;
+      this.broadcastConfig(nowMs);
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          deleted_run_id: targetRunId,
+          deleted_batches: deletedBatches,
+          ...this.getConfigPayload(nowMs),
+        }),
+        { headers: { "Content-Type": "application/json", ...CORS_HEADERS } }
+      );
+    }
+
     // セッションログ明示削除 (X-KV40-Key必須)
     if (url.pathname === "/api/clear" && request.method === "POST") {
       try {
@@ -488,6 +567,7 @@ export class TelemetryHub implements DurableObject {
         // 空/切断ボディ無視
       }
       this.sql.exec(`DELETE FROM run_batches_v2`);
+      this.sql.exec(`DELETE FROM runs_meta`);
       this.dailyDay = "";
       this.syncDailyWrites(nowMs);
       this.broadcastConfig(nowMs);

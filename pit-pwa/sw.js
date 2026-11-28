@@ -1,4 +1,4 @@
-const CACHE = "kv40-pit-v6";
+const CACHE = "kv40-pit-v7";
 const ASSETS = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (e) => {
@@ -15,6 +15,7 @@ self.addEventListener("activate", (e) => {
 });
 
 self.addEventListener("fetch", (e) => {
-  if (e.request.url.includes("/api/")) return;
+  const url = new URL(e.request.url);
+  if (url.origin !== self.location.origin || url.pathname.includes("/api/")) return;
   e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
 });

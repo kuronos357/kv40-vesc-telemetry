@@ -4,8 +4,7 @@ compatibility_date = "2025-04-01"
 
 # 認証キー INGEST_KEY は本番では `wrangler secret put INGEST_KEY` で設定し、
 # ローカル検証時は `.dev.vars` (Git除外対象) に `INGEST_KEY=...` を記載してください。
-[vars]
-INGEST_KEY = "change-me-ingest-key"
+# ([vars] に同名を書くと deploy 時に本番 Secret が上書きされるため未定義にする)
 
 [[durable_objects.bindings]]
 name = "TELEMETRY_HUB"

@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 <style>
 :root{
   --bg:#0b0f14; --panel:#131a24; --border:#233042;
@@ -36,6 +37,18 @@ button.primary{background:#0ea5e9;border-color:#38bdf8;color:#04111a;}
 .rlink.ota{background:#1b2838;color:var(--warn);}
 .rider-ip-grp{display:flex;flex-wrap:wrap;gap:5px;align-items:center;}
 .rider-ip-grp input{width:155px;padding:5px 8px;font-size:12px;font-family:monospace;}
+.drive-bar{display:flex;flex-direction:column;gap:6px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px;}
+.drive-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;}
+.drive-ctrl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+.drive-ctrl input{width:270px;padding:5px 8px;font-size:12px;font-family:monospace;}
+.drive-status{font-family:monospace;font-size:11px;color:var(--muted);display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
+.drive-status a{color:var(--accent);text-decoration:none;font-weight:700;}
+.drive-status a:hover{text-decoration:underline;}
+.drive-help{display:none;background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;line-height:1.6;color:var(--muted);}
+.drive-help code{background:#1b2838;color:var(--accent);padding:1px 5px;border-radius:4px;font-size:11px;}
+button.danger{background:#3b151a;border-color:#7f1d1d;color:#fecaca;}
+button.danger:hover{border-color:var(--err);}
+button:disabled{opacity:.45;cursor:not-allowed;}
 .alert{display:none;background:rgba(239,68,68,.9);color:#fff;padding:8px 14px;border-radius:8px;font-weight:700;margin-bottom:10px;}
 
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px;}
@@ -93,6 +106,30 @@ button.primary{background:#0ea5e9;border-color:#38bdf8;color:#04111a;}
     <input id="riderIp" type="text" placeholder="192.168.x.x" autocomplete="off">
     <button onclick="openRiderIp('/')">HUDを開く</button>
     <button onclick="openRiderIp('/update')" style="color:var(--warn);">OTA</button>
+  </div>
+</div>
+
+<div class="drive-bar">
+  <div class="drive-row">
+    <div class="drive-ctrl">
+      <span style="color:var(--muted);font-weight:700;">Google Drive長期保存:</span>
+      <input id="gdriveClientId" type="text" placeholder="OAuth Client ID (xxx.apps.googleusercontent.com)" autocomplete="off">
+      <button id="btnGdriveAuth" onclick="connectGoogleDrive()">Google連携</button>
+      <button id="btnGdriveSignOut" onclick="disconnectGoogleDrive()" style="display:none;">解除</button>
+      <button id="btnGdriveSync" class="primary" onclick="syncSessionsToDrive()" disabled>差分をDriveへ保存</button>
+      <button id="btnDeleteRun" class="danger" onclick="deleteSelectedCloudRun()" title="選択中のセッションをCloudflare DBから個別削除">選択セッションをCloud削除</button>
+      <button onclick="toggleDriveHelp()" title="Google OAuth設定手順">?</button>
+    </div>
+    <div class="drive-status">
+      <span id="gdriveStatus">未連携（初回のみOAuth Client IDを入力して連携）</span>
+      <a id="gdriveFolderLink" href="#" target="_blank" rel="noopener" style="display:none;">Driveフォルダを開く</a>
+    </div>
+  </div>
+  <div id="gdriveHelp" class="drive-help">
+    <b>Googleアカウント連携の初回設定（無料・約3分）:</b><br>
+    1. Google Cloud Console の「APIとサービス」で <b>Google Drive API</b> を有効化し、OAuth同意画面（外部・テストモード）に自分のGmailをテストユーザー追加します。<br>
+    2. 「認証情報 → OAuthクライアントID作成 → ウェブアプリケーション」で、承認済みJavaScript生成元に <code id="gdriveOriginHint"></code> を登録します。<br>
+    3. 発行されたクライアントIDを上欄へ貼り付けて「Google連携」を押すと、自分のGoogleドライブの <code>KV40_Telemetry</code> フォルダへ未保存・更新セッションのみ差分保存できます（<code>drive.file</code> 最小権限）。
   </div>
 </div>
 

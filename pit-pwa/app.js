@@ -51,6 +51,427 @@ let lowVoltWarn = 0;
 let cloudPersistMode = "auto";
 const knownRuns = new Set();
 let refreshRunsInFlight = false;
+let lastCloudRuns = [];
+
+// --- Google Drive 長期保存 (GIS OAuth2 + drive.file 最小権限・セッション単位差分同期) ---
+const GDRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+const GDRIVE_FOLDER_NAME = "KV40_Telemetry";
+const gdriveClientIdInput = document.getElementById("gdriveClientId");
+if (gdriveClientIdInput) {
+  gdriveClientIdInput.value = localStorage.getItem("kv40_gdrive_client_id") || "";
+  gdriveClientIdInput.addEventListener("change", () => {
+    localStorage.setItem("kv40_gdrive_client_id", gdriveClientIdInput.value.trim());
+    gdriveTokenClient = null;
+  });
+}
+const gdriveOriginHint = document.getElementById("gdriveOriginHint");
+if (gdriveOriginHint) {
+  gdriveOriginHint.textContent = location.origin || "https://kv40-pit-monitor.pages.dev";
+}
+let gdriveTokenClient = null;
+let gdriveAccessToken = "";
+let gdriveTokenExpiresAt = 0;
+let gdriveUserLabel = "";
+let gdriveFolderId = "";
+let gdriveSyncInFlight = false;
+const gdriveSyncedMap = new Map(); // run_id -> { fileId, name, batches, localCount, endMs }
+
+function setDriveStatus(msg, color = "") {
+  const el = document.getElementById("gdriveStatus");
+  if (!el) return;
+  el.textContent = msg;
+  el.style.color = color || "var(--muted)";
+}
+
+function updateDriveFolderLink(folderId) {
+  const a = document.getElementById("gdriveFolderLink");
+  if (!a) return;
+  if (folderId) {
+    a.href = `https://drive.google.com/drive/folders/${folderId}`;
+    a.style.display = "inline";
+  } else {
+    a.style.display = "none";
+  }
+}
+
+function updateDriveButtons() {
+  const connected = Boolean(gdriveAccessToken && Date.now() < gdriveTokenExpiresAt - 15000);
+  const btnAuth = document.getElementById("btnGdriveAuth");
+  const btnOut = document.getElementById("btnGdriveSignOut");
+  const btnSync = document.getElementById("btnGdriveSync");
+  if (btnAuth) btnAuth.textContent = connected ? "再認証" : "Google連携";
+  if (btnOut) btnOut.style.display = connected ? "inline-block" : "none";
+  if (btnSync) btnSync.disabled = !connected || gdriveSyncInFlight;
+}
+
+function toggleDriveHelp(forceOpen) {
+  const el = document.getElementById("gdriveHelp");
+  if (!el) return;
+  if (typeof forceOpen === "boolean") {
+    el.style.display = forceOpen ? "block" : "none";
+  } else {
+    el.style.display = el.style.display === "block" ? "none" : "block";
+  }
+}
+
+function requestGoogleToken(promptMode = "") {
+  return new Promise((resolve, reject) => {
+    const cid = (gdriveClientIdInput?.value || "").trim();
+    if (!cid) {
+      toggleDriveHelp(true);
+      gdriveClientIdInput?.focus();
+      return reject(new Error("OAuth Client ID を入力してください"));
+    }
+    localStorage.setItem("kv40_gdrive_client_id", cid);
+    if (!window.google || !google.accounts || !google.accounts.oauth2) {
+      return reject(new Error("Google認証スクリプト読込中またはオフラインです"));
+    }
+    gdriveTokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: cid,
+      scope: GDRIVE_SCOPE,
+      callback: (resp) => {
+        if (resp.error) {
+          return reject(new Error(resp.error_description || resp.error));
+        }
+        gdriveAccessToken = resp.access_token;
+        gdriveTokenExpiresAt = Date.now() + Math.max(60, Number(resp.expires_in || 3600)) * 1000;
+        resolve(gdriveAccessToken);
+      },
+      error_callback: (err) => {
+        reject(new Error(err?.message || err?.type || "Google認証がキャンセルされました"));
+      },
+    });
+    gdriveTokenClient.requestAccessToken({ prompt: promptMode });
+  });
+}
+
+async function gdriveFetch(url, options = {}) {
+  if (!gdriveAccessToken || Date.now() >= gdriveTokenExpiresAt - 15000) {
+    throw new Error("Googleアクセストークンの期限切れです。再認証してください");
+  }
+  const headers = new Headers(options.headers || {});
+  headers.set("Authorization", `Bearer ${gdriveAccessToken}`);
+  const res = await fetch(url, { ...options, headers });
+  if (res.status === 401) {
+    gdriveAccessToken = "";
+    gdriveTokenExpiresAt = 0;
+    updateDriveButtons();
+    throw new Error("Google認証が失効しました。再度「Google連携」を押してください");
+  }
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    throw new Error(`Drive API HTTP ${res.status}: ${txt.slice(0, 140)}`);
+  }
+  return res;
+}
+
+async function ensureDriveFolder() {
+  if (gdriveFolderId) return gdriveFolderId;
+  const q = encodeURIComponent(
+    `name='${GDRIVE_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`
+  );
+  const res = await gdriveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=5`
+  );
+  const data = await res.json();
+  if (data.files && data.files.length > 0) {
+    gdriveFolderId = data.files[0].id;
+    updateDriveFolderLink(gdriveFolderId);
+    return gdriveFolderId;
+  }
+  const createRes = await gdriveFetch("https://www.googleapis.com/drive/v3/files?fields=id,name", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: GDRIVE_FOLDER_NAME,
+      mimeType: "application/vnd.google-apps.folder",
+    }),
+  });
+  const created = await createRes.json();
+  gdriveFolderId = created.id;
+  updateDriveFolderLink(gdriveFolderId);
+  return gdriveFolderId;
+}
+
+async function refreshDriveInventory() {
+  const folderId = await ensureDriveFolder();
+  gdriveSyncedMap.clear();
+  let pageToken = "";
+  do {
+    const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
+    const pt = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
+    const res = await gdriveFetch(
+      `https://www.googleapis.com/drive/v3/files?q=${q}&pageSize=1000&fields=nextPageToken,files(id,name,size,appProperties,modifiedTime)${pt}`
+    );
+    const data = await res.json();
+    for (const f of data.files || []) {
+      const props = f.appProperties || {};
+      const rid = props.kv40_run_id;
+      if (!rid) continue;
+      gdriveSyncedMap.set(rid, {
+        fileId: f.id,
+        name: f.name,
+        batches: Number(props.kv40_batches || 0),
+        localCount: Number(props.kv40_local_count || 0),
+        endMs: Number(props.kv40_end_ms || 0),
+      });
+    }
+    pageToken = data.nextPageToken || "";
+  } while (pageToken);
+}
+
+async function connectGoogleDrive() {
+  try {
+    setDriveStatus("Googleアカウント認証中...", "var(--warn)");
+    await requestGoogleToken(gdriveAccessToken ? "" : "select_account");
+    const aboutRes = await gdriveFetch(
+      "https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)"
+    );
+    const about = await aboutRes.json();
+    gdriveUserLabel = about?.user?.emailAddress || about?.user?.displayName || "Google連携済";
+    gdriveFolderId = "";
+    await refreshDriveInventory();
+    updateDriveButtons();
+    setDriveStatus(`連携済: ${gdriveUserLabel} (Drive保存済: ${gdriveSyncedMap.size}セッション)`, "var(--ok)");
+    refreshRuns();
+  } catch (err) {
+    updateDriveButtons();
+    setDriveStatus(`連携エラー: ${err.message}`, "var(--err)");
+  }
+}
+
+function disconnectGoogleDrive() {
+  const tok = gdriveAccessToken;
+  gdriveAccessToken = "";
+  gdriveTokenExpiresAt = 0;
+  gdriveUserLabel = "";
+  gdriveFolderId = "";
+  gdriveSyncedMap.clear();
+  updateDriveFolderLink("");
+  updateDriveButtons();
+  setDriveStatus("Google連携を解除しました");
+  refreshRuns();
+  if (tok && window.google?.accounts?.oauth2?.revoke) {
+    try { google.accounts.oauth2.revoke(tok, () => {}); } catch {}
+  }
+}
+
+function formatRunFileName(runId, startMs) {
+  const d = startMs > 0 ? new Date(startMs) : new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+  const safeId = String(runId).replace(/[^a-zA-Z0-9._-]/g, "_");
+  return `${stamp}_${safeId}.csv`;
+}
+
+async function uploadCsvToDrive({ fileId, folderId, fileName, csvText, appProperties }) {
+  const boundary = `kv40_boundary_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const metadata = fileId
+    ? { name: fileName, appProperties }
+    : { name: fileName, parents: [folderId], mimeType: "text/csv", appProperties };
+  const body =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: text/csv; charset=UTF-8\r\n\r\n` +
+    `${csvText}\r\n` +
+    `--${boundary}--`;
+  const url = fileId
+    ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=multipart&fields=id,name,appProperties`
+    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,appProperties`;
+  const res = await gdriveFetch(url, {
+    method: fileId ? "PATCH" : "POST",
+    headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
+    body,
+  });
+  return await res.json();
+}
+
+async function syncSessionsToDrive() {
+  if (gdriveSyncInFlight) return;
+  if (!gdriveAccessToken || Date.now() >= gdriveTokenExpiresAt - 15000) {
+    await connectGoogleDrive();
+    if (!gdriveAccessToken) return;
+  }
+  gdriveSyncInFlight = true;
+  updateDriveButtons();
+  try {
+    setDriveStatus("Drive保存済みセッションと差分照合中...", "var(--warn)");
+    const folderId = await ensureDriveFolder();
+    await refreshDriveInventory();
+
+    // 1. クラウド側セッション一覧 (runs_meta 経由で低 rows_read)
+    const base = urlInput.value.trim().replace(/\/+$/, "");
+    let cloudRuns = [];
+    if (base) {
+      try {
+        const r = await fetch(base + "/api/runs");
+        if (r.ok) {
+          const data = await r.json();
+          cloudRuns = data.runs || [];
+          lastCloudRuns = cloudRuns;
+        }
+      } catch {
+        // オフライン時はローカルのみ対象
+      }
+    }
+
+    // 2. ローカル専用セッション一覧
+    const cloudIdSet = new Set(cloudRuns.map((x) => x.run_id));
+    const localRuns = (await listLocalRuns()).filter((lr) => !cloudIdSet.has(lr.run_id));
+
+    const tasks = [];
+    let skipped = 0;
+
+    for (const run of cloudRuns) {
+      const existing = gdriveSyncedMap.get(run.run_id);
+      if (existing && existing.batches >= Number(run.batches || 0)) {
+        skipped++;
+      } else {
+        tasks.push({ kind: "cloud", run, existing });
+      }
+    }
+    for (const lr of localRuns) {
+      const existing = gdriveSyncedMap.get(lr.run_id);
+      if (existing && existing.localCount >= Number(lr.count || 0)) {
+        skipped++;
+      } else {
+        tasks.push({ kind: "local", run: lr, existing });
+      }
+    }
+
+    if (tasks.length === 0) {
+      setDriveStatus(
+        `${gdriveUserLabel}: すべて最新で保存済 (変更なし ${skipped}件 / 計 ${gdriveSyncedMap.size}件)`,
+        "var(--ok)"
+      );
+      return;
+    }
+
+    let created = 0;
+    let updated = 0;
+    for (let i = 0; i < tasks.length; i++) {
+      const t = tasks[i];
+      const rid = t.run.run_id;
+      setDriveStatus(`Drive差分保存中 (${i + 1}/${tasks.length}): ${rid} ...`, "var(--accent)");
+
+      let csvText = "";
+      let props = {};
+      if (t.kind === "cloud") {
+        const res = await fetch(`${base}/api/export.csv?run_id=${encodeURIComponent(rid)}`);
+        if (!res.ok) throw new Error(`CSV取得失敗 (${rid}): HTTP ${res.status}`);
+        csvText = await res.text();
+        props = {
+          kv40_run_id: rid,
+          kv40_batches: String(t.run.batches || 0),
+          kv40_end_ms: String(t.run.end_ms || 0),
+          kv40_source: "cloud",
+        };
+      } else {
+        const rows = await readLocalFrames(rid);
+        csvText = [
+          CSV_COLS.join(","),
+          ...rows.map((f) => CSV_COLS.map((c) => f[c] ?? "").join(",")),
+        ].join("\n");
+        props = {
+          kv40_run_id: rid,
+          kv40_batches: "0",
+          kv40_local_count: String(t.run.count || rows.length),
+          kv40_end_ms: String(t.run.end_ms || 0),
+          kv40_source: "local",
+        };
+      }
+
+      const fileName = formatRunFileName(rid, t.run.start_ms || 0);
+      const saved = await uploadCsvToDrive({
+        fileId: t.existing?.fileId || "",
+        folderId,
+        fileName,
+        csvText,
+        appProperties: props,
+      });
+      gdriveSyncedMap.set(rid, {
+        fileId: saved.id,
+        name: saved.name || fileName,
+        batches: Number(props.kv40_batches || 0),
+        localCount: Number(props.kv40_local_count || 0),
+        endMs: Number(props.kv40_end_ms || 0),
+      });
+      if (t.existing?.fileId) updated++;
+      else created++;
+    }
+
+    setDriveStatus(
+      `${gdriveUserLabel}: 同期完了 (新規 ${created}件 / 更新 ${updated}件 / スキップ ${skipped}件)`,
+      "var(--ok)"
+    );
+    refreshRuns();
+  } catch (err) {
+    setDriveStatus(`Drive同期エラー: ${err.message}`, "var(--err)");
+  } finally {
+    gdriveSyncInFlight = false;
+    updateDriveButtons();
+  }
+}
+
+async function deleteSelectedCloudRun() {
+  const base = urlInput.value.trim().replace(/\/+$/, "");
+  const runId = document.getElementById("runSelect").value;
+  if (!base) {
+    alert("Worker URL を入力してください");
+    return;
+  }
+  if (!runId) {
+    alert("削除する個別セッションをドロップダウンから選択してください（全セッション選択状態では削除できません）");
+    return;
+  }
+  const cloudMeta = lastCloudRuns.find((r) => r.run_id === runId);
+  const driveMeta = gdriveSyncedMap.get(runId);
+  const backedUp = Boolean(
+    driveMeta && cloudMeta && driveMeta.batches >= Number(cloudMeta.batches || 0)
+  );
+  const warnText = backedUp
+    ? `Google Drive に最新状態で保存済みです（${driveMeta.name}）。`
+    : "警告: Google Drive への退避が未確認または最新ではありません。";
+  if (!confirm(`セッション「${runId}」を Cloudflare DB から削除しますか？\n\n${warnText}\n※削除すると Cloudflare 上からは復元できません。`)) {
+    return;
+  }
+
+  let key = localStorage.getItem("kv40_ingest_key") || "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await fetch(base + "/api/delete_run", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-KV40-Key": key,
+        },
+        body: JSON.stringify({ run_id: runId }),
+      });
+      if (r.status === 401 && attempt === 0) {
+        const entered = prompt("Worker 認証キー (X-KV40-Key) を入力してください:");
+        if (!entered) return;
+        key = entered.trim();
+        localStorage.setItem("kv40_ingest_key", key);
+        continue;
+      }
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const resData = await r.json();
+      updateCloudConfigUI(resData);
+      document.getElementById("runSelect").value = "";
+      await refreshRuns();
+      setDriveStatus(
+        `Cloud削除完了: ${runId} (${resData.deleted_batches || 0} batches 削除)`,
+        "var(--warn)"
+      );
+      return;
+    } catch (err) {
+      alert(`Cloudセッション削除に失敗しました: ${err.message}`);
+      return;
+    }
+  }
+}
 
 // --- IndexedDB (全端末・無操作でローカル自動永続保存) ---
 let idb = null;
@@ -490,10 +911,19 @@ async function refreshRuns() {
       try {
         const r = await fetch(base + "/api/runs");
         const data = await r.json();
-        for (const run of data.runs || []) {
+        lastCloudRuns = data.runs || [];
+        for (const run of lastCloudRuns) {
+          const dm = gdriveSyncedMap.get(run.run_id);
+          const dTag = gdriveAccessToken
+            ? dm && dm.batches >= Number(run.batches || 0)
+              ? " [Drive済]"
+              : dm
+                ? " [Drive更新要]"
+                : " [未退避]"
+            : "";
           merged.set(run.run_id, {
             run_id: run.run_id,
-            label: `${run.run_id} [Cloud ${run.batches}s]`,
+            label: `${run.run_id} [Cloud ${run.batches}b]${dTag}`,
           });
         }
       } catch {
@@ -505,9 +935,15 @@ async function refreshRuns() {
     const localRuns = await listLocalRuns();
     for (const lr of localRuns) {
       if (!merged.has(lr.run_id)) {
+        const dm = gdriveSyncedMap.get(lr.run_id);
+        const dTag = gdriveAccessToken
+          ? dm && dm.localCount >= Number(lr.count || 0)
+            ? " [Drive済]"
+            : " [未退避]"
+          : "";
         merged.set(lr.run_id, {
           run_id: lr.run_id,
-          label: `${lr.run_id} [Local ${lr.count}pts]`,
+          label: `${lr.run_id} [Local ${lr.count}pts]${dTag}`,
         });
       }
     }
