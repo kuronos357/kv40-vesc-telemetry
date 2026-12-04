@@ -5,38 +5,42 @@ KV-40（単3 NiMH 40S1P 電動車両）向けの車載制御・テレメトリ�
 ## システム構成
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph Power["駆動系"]
-    BAT["40S1P 単3 NiMH<br/>(5A/本 レギュ)"]
+    direction LR
+    BAT["単3 NiMH 40S1P<br/>上限 5A/本・回生 0A"]
     VESC["Flipsky FSESC 4.12<br/>FW 6.06 / FOC"]
-    MOT["Leafbike 14inch<br/>1000W ハブモーター<br/>(23極対 / Hall)"]
+    MOT["Leafbike 14inch<br/>1000W ハブモーター"]
     BAT --> VESC --> MOT
   end
 
-  subgraph Edge["車載ハブ: M5AtomS3R M12 (ESP32-S3)"]
-    CORE1["Core 1: ctrl_telem (5Hz)<br/>VESC UART2 (G1/G2)<br/>GPS UART1 (G5/G6)<br/>IMU I2C (G45/G0)"]
-    CAM["内蔵カメラ GC0308<br/>(JPEG /jpg)"]
-    SRV["HTTP :80 / WS :82<br/>TCP Bridge :65102<br/>NVS 設定・プリセット"]
-    CORE0["Core 0: cloud_up<br/>1秒バッチ HTTPS POST<br/>(AUTO: 静止30秒で休止)"]
+  subgraph Edge["車載ハブ: M5AtomS3R M12"]
+    direction LR
+    CORE1["Core 1: 制御・計測 5Hz<br/>VESC / GPS / IMU"]
+    CAM["内蔵カメラ GC0308<br/>MJPEG :81 / JPEG /jpg"]
+    SRV["Web / WS :80 :82<br/>TCP Bridge :65102"]
+    CORE0["Core 0: クラウド送信<br/>1秒バッチ HTTPS POST"]
     CORE1 --> SRV
     CAM --> SRV
     CORE1 --> CORE0
   end
 
-  subgraph Local["車載 / 手元 (テザリングLAN / SoftAP KV40-HUD)"]
-    HUD["運転手スマホ HUD PWA"]
-    DEV["開発PC / VESC Tool<br/>Python FOC同定 / 無線OTA"]
+  subgraph Client["ローカル接続 (常時 AP+STA)"]
+    direction LR
+    RIDER["SoftAP: KV40-HUD<br/>192.168.4.1<br/>純粋ライダー用 HUD"]
+    DEV["同一LAN: STA IP / kv40.local<br/>開発者モード UI<br/>グラフ・全設定・OTA・VESC Tool"]
   end
 
   subgraph Cloud["Cloudflare"]
+    direction LR
     WRK["Workers + Durable Objects<br/>telemetry-worker"]
-    PIT["Pages: Pit Monitor PWA<br/>pit-pwa"]
+    PIT["Pages: Pit Monitor PWA<br/>リアルタイム監視・Drive同期"]
     WRK --> PIT
   end
 
-  VESC <-->|"UART 115200bps (TX/RX/GND)"| CORE1
-  SRV <-->|"HTTP / WS :82"| HUD
-  SRV <-->|"TCP :65102 / HTTP :80"| DEV
+  VESC <-->|"UART 115200bps"| CORE1
+  SRV <-->|"SoftAP"| RIDER
+  SRV <-->|"同一LAN"| DEV
   CORE0 -->|"POST /api/ingest"| WRK
 ```
 
@@ -66,12 +70,14 @@ flowchart LR
 | 内蔵カメラ (GC0308) | `PWDN = -1`, `POWER = G18 (LOW=ON)` | 詳細は `firmware/include/config.h` 参照 |
 | スロットル ADC (予備) | `GPIO 7` (`ADC1_CH6`) | `THROTTLE_MODE = 1` 時のみ使用 |
 
-## 主な機能（ver1）
+## 主な機能
 
-- **車載 HUD PWA (`http://<AtomS3R-IP>/`)**: 速度・電圧・電池/モーター電流・電力・温度・リアカメラ映像のリアルタイム表示、OS 依存なしの画面回転切替 (`AUTO / 0° / 90° / 180° / 270°`)、デッドマン式ソフトスロットル。
-- **VESC 無線設定・保守**: 4 スロット出力プリセット（NVS 保存・再起動なしで VESC とマイコン設定を同時反映）、モーター回転方向切替、ワンタップ Hall センサー再同定 (`POST /api/vesc/detect_hall`)、VESC Tool 透過 TCP-UART ブリッジ (`:65102`)。
-- **無線 OTA (`http://<AtomS3R-IP>/update`)**: ブラウザまたは `curl` からのファームウェア更新。
-- **クラウド・ピット連携**: 5 Hz 計測データを 1 秒バッチで Cloudflare Workers へ送信（AUTO モード時は走行・電流検知で自動送信、静止 30 秒で休止）。
+- **常時 AP+STA と UI 役割分離**:
+  - **SoftAP (`KV40-HUD` / `http://192.168.4.1/`) — ライダー用 HUD**: 速度・電圧・電流・電力・温度・リアカメラ映像、画面回転 (`AUTO / 0° / 90° / 180° / 270°`)、`MODE` / `CUT` / `CAM` / `TRIP RST` のみに絞った運転専用UI。設定ボタンを廃し、下部 `NET` / SSID タップ時のみ接続先 Wi-Fi 設定を開けます。
+  - **同一LAN (`http://<STA-IP>/` / `http://kv40.local/`) — 開発者モード UI**: 全センサー値監視、ピット風リアルタイムグラフ、テスト駆動・ソフトスロットル、4スロット出力プリセット、VESC・スロットル校正、HALL再同定、NVS設定、診断ログ (`/logs`)、無線 OTA (`/update`) を1画面に統合しています（明示URL `/rider`・`/dev` での切替も可能）。
+- **VESC 無線設定・保守**: 4スロット出力プリセット（再起動なしで VESC と MCU 設定を同時反映）、モーター回転方向切替、ワンタップ Hall センサー再同定 (`POST /api/vesc/detect_hall`)、VESC Tool 透過 TCP-UART ブリッジ (`:65102`)。
+- **無線 OTA (`http://<AtomS3R-IP>/update`)**: ブラウザまたは `curl` からのファームウェア更新（開始時にカメラを自動停止して安定書込）。
+- **クラウド・ピット連携**: 5 Hz 計測データを 1 秒バッチで Cloudflare Workers へ送信（AUTO モード時は走行・電流検知で自動送信、静止 30 秒で休止）。ピット監視 PWA からリアルタイム閲覧・個別削除・Google ドライブへのセッション単位差分 CSV 保存に対応。
 
 ## セットアップ
 

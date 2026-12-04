@@ -18,6 +18,7 @@
 #include "config.h"
 #include "vesc_uart.h"
 #include "hud_html.h"
+#include "dev_html.h"
 
 // ============================================================================
 // ランタイム設定 (NVS保存・車載制御盤の⚙から現場変更可能)
@@ -822,9 +823,13 @@ String buildHudJson(const TelemetryFrame& f) {
     doc["tf"]    = r1(f.tempFet);
     doc["flt"]   = f.fault;
     doc["gfix"]  = f.gpsFix ? 1 : 0;
+    doc["lat"]   = round(f.lat * 1e6) / 1e6;
+    doc["lon"]   = round(f.lon * 1e6) / 1e6;
     doc["gspd"]  = r1(f.gpsSpeedKmh);
     doc["sat"]   = f.sats;
     doc["ax"]    = r2(f.ax);
+    doc["ay"]    = r2(f.ay);
+    doc["az"]    = r2(f.az);
     doc["thr"]   = r2(f.throttleNorm);
     doc["thrv"]  = r2(f.throttleVolt);
     doc["vadv"]  = r2(f.vescAdcVolt);
@@ -862,6 +867,8 @@ String buildHudJson(const TelemetryFrame& f) {
     doc["cd"]    = gCamDelayMs;
     doc["cfps"]  = r1(gCamFps);
     doc["ckb"]   = r1(gCamLastBytes / 1024.0f);
+    doc["heap"]  = static_cast<uint32_t>(ESP.getFreeHeap() / 1024);
+    doc["mheap"] = static_cast<uint32_t>(ESP.getMinFreeHeap() / 1024);
 
     String out;
     serializeJson(doc, out);
@@ -1563,8 +1570,17 @@ void setup() {
     // lwIP TCP/IPスタック起動完了後にPort 81 MJPEGストリームサーバーを起動
     startCameraStreamServer();
 
-    httpServer.on("/", HTTP_GET, []() {
+    auto isApClient = []() -> bool {
+        return gApReady && (httpServer.client().localIP() == WiFi.softAPIP());
+    };
+    httpServer.on("/", HTTP_GET, [isApClient]() {
+        httpServer.send_P(200, "text/html", isApClient() ? HUD_HTML : DEV_HTML);
+    });
+    httpServer.on("/rider", HTTP_GET, []() {
         httpServer.send_P(200, "text/html", HUD_HTML);
+    });
+    httpServer.on("/dev", HTTP_GET, []() {
+        httpServer.send_P(200, "text/html", DEV_HTML);
     });
     httpServer.on("/manifest.json", HTTP_GET, []() {
         httpServer.sendHeader("Access-Control-Allow-Origin", "*");
