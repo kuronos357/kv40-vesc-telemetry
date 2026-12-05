@@ -12,6 +12,7 @@
 #include <ArduinoJson.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
+#include <esp_log.h>
 #include "esp_camera.h"
 #include "esp_http_server.h"
 
@@ -1258,6 +1259,8 @@ void cloudUplinkTask(void* param) {
     String lastPresenceIp;
     uint8_t failStreak = 0;
 
+    // ローカル機体プレゼンス送信 (起動3秒後 / IP変化時 / 60秒周期 / SQLite書込ゼロ)
+    vTaskDelay(pdMS_TO_TICKS(3000));
     while (true) {
         if (gOtaInProgress) {
             if (httpReady) {
@@ -1323,16 +1326,16 @@ void cloudUplinkTask(void* param) {
                 String pBody;
                 serializeJson(pdoc, pBody);
 
-                WiFiClientSecure pClient;
-                pClient.setInsecure();
-                HTTPClient pHttp;
-                pHttp.setTimeout(3500);
+                if (httpReady) {
+                    http.end();
+                    httpReady = false;
+                }
                 int pCode = -1;
-                if (pHttp.begin(pClient, pUrl)) {
-                    pHttp.addHeader("Content-Type", "application/json");
-                    pHttp.addHeader("X-KV40-Key", gCfg.key);
-                    pCode = pHttp.POST(pBody);
-                    pHttp.end();
+                if (http.begin(client, pUrl)) {
+                    http.addHeader("Content-Type", "application/json");
+                    http.addHeader("X-KV40-Key", gCfg.key);
+                    pCode = http.POST(pBody);
+                    http.end();
                 }
                 if (pCode >= 200 && pCode < 300) {
                     presenceSentOnce = true;
@@ -1529,6 +1532,8 @@ void onWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
 void setup() {
     Serial.begin(115200);
     delay(300);
+    // cam_task(Core 0)のスタック溢れ防止: EV-VSYNC-OVF等の高頻度ログを抑止
+    esp_log_level_set("cam_hal", ESP_LOG_NONE);
     Serial.println("\n=== KV-40 VESC Telemetry & Control Boot ===");
 
     loadConfig();
