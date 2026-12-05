@@ -54,12 +54,18 @@ main{max-width:1360px;margin:0 auto;padding:12px;}
 .btn.cut-on{background:var(--err);border-color:#ff7b7b;color:#fff;}
 .btn.test-on{background:var(--warn);border-color:#fde047;color:#0b0f14;}
 .ctrl-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
-.soft-thr{flex:1;min-width:220px;background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:6px 10px;display:flex;align-items:center;gap:8px;touch-action:none;}
+.soft-thr{flex:1;min-width:240px;background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:6px 10px;display:flex;align-items:center;gap:8px;touch-action:none;}
 .soft-thr.on{border-color:var(--warn);background:#1f190c;}
-.soft-thr-lbl{font-size:11px;font-weight:800;font-family:monospace;color:var(--accent);min-width:112px;}
+.soft-thr.rev{border-color:var(--purple);background:#1a1328;}
+.soft-thr-lbl{font-size:11px;font-weight:800;font-family:monospace;color:var(--accent);min-width:128px;}
 .soft-thr-track{position:relative;flex:1;height:24px;background:#0b0f14;border:1px solid var(--border);border-radius:12px;overflow:hidden;cursor:pointer;touch-action:none;}
-.soft-thr-fill{position:absolute;left:0;top:0;bottom:0;width:0%;background:linear-gradient(90deg,#22c55e,#f59e0b);}
-.soft-thr-thumb{position:absolute;top:2px;bottom:2px;width:18px;margin-left:-9px;left:0%;background:#e6edf5;border:2px solid var(--warn);border-radius:9px;pointer-events:none;}
+.soft-thr-mid{position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#475569;pointer-events:none;z-index:2;}
+.soft-thr-tag{position:absolute;top:50%;transform:translateY(-50%);font-size:9px;font-family:monospace;font-weight:800;color:#64748b;pointer-events:none;z-index:2;}
+.soft-thr-tag.l{left:6px;}
+.soft-thr-tag.r{right:6px;}
+.soft-thr-fill{position:absolute;left:50%;top:0;bottom:0;width:0%;background:linear-gradient(90deg,#22c55e,#f59e0b);}
+.soft-thr-fill.rev{background:linear-gradient(270deg,#a78bfa,#38bdf8);}
+.soft-thr-thumb{position:absolute;top:2px;bottom:2px;width:18px;margin-left:-9px;left:50%;background:#e6edf5;border:2px solid var(--warn);border-radius:9px;pointer-events:none;z-index:3;}
 .chart-wrap{position:relative;width:100%;height:175px;background:#0b0f14;border:1px solid var(--border);border-radius:8px;overflow:hidden;}
 .chart-wrap canvas{width:100%;height:100%;display:block;}
 .legend{display:flex;flex-wrap:wrap;gap:10px;font-size:11px;font-family:monospace;margin-bottom:6px;color:var(--muted);}
@@ -133,6 +139,9 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
         <div id="softThrBox" class="soft-thr">
           <span id="softThrLbl" class="soft-thr-lbl">SOFT 0% (0.0A)</span>
           <div id="softThrTrack" class="soft-thr-track">
+            <span class="soft-thr-tag l">REV</span>
+            <span class="soft-thr-tag r">FWD</span>
+            <div class="soft-thr-mid"></div>
             <div id="softThrFill" class="soft-thr-fill"></div>
             <div id="softThrThumb" class="soft-thr-thumb"></div>
           </div>
@@ -516,16 +525,26 @@ function updateSoftThr(pct, active){
   const thumb = document.getElementById('softThrThumb');
   const box = document.getElementById('softThrBox');
   const lbl = document.getElementById('softThrLbl');
-  softThrVal = active ? Math.max(0, Math.min(100, Math.round(pct))) : 0;
-  if(fill) fill.style.width = softThrVal + '%';
-  if(thumb) thumb.style.left = softThrVal + '%';
-  if(box) box.className = (softThrVal > 0) ? 'soft-thr on' : 'soft-thr';
+  let v = active ? Math.max(-100, Math.min(100, Math.round(pct))) : 0;
+  if(Math.abs(v) < 4) v = 0;
+  softThrVal = v;
+  const half = Math.abs(softThrVal) / 2;
+  if(fill){
+    fill.className = softThrVal < 0 ? 'soft-thr-fill rev' : 'soft-thr-fill';
+    fill.style.left = (softThrVal < 0 ? (50 - half) : 50) + '%';
+    fill.style.width = half + '%';
+  }
+  if(thumb){
+    thumb.style.left = (50 + softThrVal / 2) + '%';
+    thumb.style.borderColor = softThrVal < 0 ? 'var(--purple)' : 'var(--warn)';
+  }
+  if(box) box.className = softThrVal > 0 ? 'soft-thr on' : (softThrVal < 0 ? 'soft-thr rev' : 'soft-thr');
   if(lbl && !active) lbl.textContent = 'SOFT 0% (0.0A)';
-  if(softThrVal > 0 && !cut){
+  if(softThrVal !== 0 && !cut){
     sendCmd({cmd:'soft_thr', val: softThrVal / 100.0});
     if(!softThrTimer){
       softThrTimer = setInterval(() => {
-        if(softThrVal > 0 && !cut) sendCmd({cmd:'soft_thr', val: softThrVal / 100.0});
+        if(softThrVal !== 0 && !cut) sendCmd({cmd:'soft_thr', val: softThrVal / 100.0});
       }, 150);
     }
   } else {
@@ -539,7 +558,8 @@ function updateSoftThr(pct, active){
   let dragging = false;
   const calcPct = (cx) => {
     const r = trk.getBoundingClientRect();
-    return Math.max(0, Math.min(100, Math.round(((cx - r.left) / Math.max(1, r.width)) * 100)));
+    const norm = ((cx - r.left) / Math.max(1, r.width)) * 2.0 - 1.0;
+    return Math.max(-100, Math.min(100, Math.round(norm * 100)));
   };
   const onStop = (ev) => { if(ev && ev.cancelable) ev.preventDefault(); dragging = false; updateSoftThr(0, false); };
   trk.addEventListener('pointerdown', (ev) => {
@@ -909,7 +929,9 @@ function connectWs(){
     document.getElementById('vCmdA').textContent = 'CMD ' + (d.cmda || 0).toFixed(1) + 'A';
     document.getElementById('vVadc').textContent = (d.vadv || 0).toFixed(2) + 'V';
     document.getElementById('vG7').textContent = d.adc ?? 0;
-    document.getElementById('softThrLbl').textContent = 'SOFT ' + softThrVal + '% (' + (d.cmda || 0).toFixed(1) + 'A)';
+    const cmdA = d.cmda || 0;
+    const softTag = softThrVal > 0 ? ('FWD +' + softThrVal + '%') : (softThrVal < 0 ? ('REV ' + softThrVal + '%') : 'SOFT 0%');
+    document.getElementById('softThrLbl').textContent = softTag + ' (' + (cmdA > 0 ? '+' : '') + cmdA.toFixed(1) + 'A)';
 
     if(d.adc !== undefined){
       lastRawAdc = d.adc;

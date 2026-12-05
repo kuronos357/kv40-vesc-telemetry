@@ -30,13 +30,32 @@ input{background:#0b0f14;border:1px solid var(--border);color:var(--text);paddin
 button{background:#1b2838;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 12px;font-size:13px;font-weight:700;cursor:pointer;}
 button:hover{border-color:var(--accent);}
 button.primary{background:#0ea5e9;border-color:#38bdf8;color:#04111a;}
-.rider-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px;}
+.rider-bar{display:flex;flex-direction:column;gap:8px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:9px 12px;margin-bottom:10px;font-size:12px;}
+.rider-top{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;}
 .rider-links{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
 .rlink{display:inline-flex;align-items:center;gap:4px;background:#102536;color:var(--accent);border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:12px;font-weight:700;text-decoration:none;font-family:monospace;}
 .rlink:hover{border-color:var(--accent);}
 .rlink.ota{background:#1b2838;color:var(--warn);}
 .rider-ip-grp{display:flex;flex-wrap:wrap;gap:5px;align-items:center;}
-.rider-ip-grp input{width:155px;padding:5px 8px;font-size:12px;font-family:monospace;}
+.rider-ip-grp input{width:140px;padding:5px 8px;font-size:12px;font-family:monospace;}
+.rider-ip-grp input#riderLabel{width:105px;font-family:inherit;}
+.dev-list{display:flex;flex-wrap:wrap;gap:6px;align-items:stretch;}
+.dev-card{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:6px 9px;font-family:monospace;font-size:11px;cursor:pointer;}
+.dev-card:hover,.dev-card.selected{border-color:var(--accent);background:#0f1c2b;}
+.dev-meta{display:flex;flex-direction:column;gap:2px;}
+.dev-head{display:flex;align-items:center;gap:5px;font-weight:800;font-size:12px;color:var(--text);}
+.dev-sub{color:var(--muted);font-size:10px;}
+.dev-chk{display:flex;flex-wrap:wrap;gap:3px;}
+.chk{padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;border:1px solid var(--border);background:#131a24;color:var(--muted);}
+.chk.ok{color:var(--ok);border-color:#1e4d2b;background:#0d2115;}
+.chk.err{color:var(--err);border-color:#5c1f24;background:#261014;}
+.chk.warn{color:var(--warn);border-color:#593e12;background:#24190a;}
+.dev-acts{display:flex;gap:4px;align-items:center;}
+.dev-acts a,.dev-acts button{padding:3px 7px;font-size:11px;border-radius:5px;text-decoration:none;font-weight:700;border:1px solid var(--border);background:#162231;color:var(--accent);cursor:pointer;}
+.dev-acts a.rider{color:var(--ok);}
+.dev-acts a.ota{color:var(--warn);}
+.dev-acts button.del{color:#fca5a5;border-color:#5c1f24;background:#261014;}
+.dev-empty{color:var(--muted);font-size:11px;font-family:monospace;}
 .drive-bar{display:flex;flex-direction:column;gap:6px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px;}
 .drive-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;}
 .drive-ctrl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
@@ -94,18 +113,25 @@ button:disabled{opacity:.45;cursor:not-allowed;}
 </header>
 
 <div class="rider-bar">
-  <div class="rider-links">
-    <span style="color:var(--muted);font-weight:700;">車載ライダーPWA:</span>
-    <a class="rlink" href="http://192.168.4.1/" target="_blank" rel="noopener">AP直結 (192.168.4.1)</a>
-    <a class="rlink" href="http://kv40.local/" target="_blank" rel="noopener">同一LAN mDNS (kv40.local)</a>
-    <a class="rlink ota" href="http://192.168.4.1/update" target="_blank" rel="noopener">AP OTA</a>
-    <a class="rlink ota" href="http://kv40.local/update" target="_blank" rel="noopener">mDNS OTA</a>
+  <div class="rider-top">
+    <div class="rider-links">
+      <span style="color:var(--muted);font-weight:700;">ローカル機体接続:</span>
+      <a class="rlink" href="http://192.168.4.1/" target="_blank" rel="noopener">AP共通 ライダーUI (192.168.4.1)</a>
+      <a class="rlink ota" href="http://192.168.4.1/update" target="_blank" rel="noopener">AP OTA</a>
+      <a class="rlink" href="http://kv40.local/" target="_blank" rel="noopener">mDNS (kv40.local)</a>
+      <button onclick="fetchCloudDevices()" title="オンライン機体一覧を再取得">機体更新</button>
+    </div>
+    <div class="rider-ip-grp">
+      <input id="riderLabel" type="text" placeholder="名称(任意)" autocomplete="off">
+      <input id="riderIp" type="text" placeholder="192.168.x.x" autocomplete="off">
+      <button class="primary" onclick="openRiderIp('/')">開発UI</button>
+      <button onclick="openRiderIp('/rider')">ライダーUI</button>
+      <button onclick="openRiderIp('/update')" style="color:var(--warn);">OTA</button>
+      <button onclick="saveCurrentDeviceBookmark()" title="このIPを手動リストへ保存">+保存</button>
+    </div>
   </div>
-  <div class="rider-ip-grp">
-    <span style="color:var(--muted);">LAN IP直指定:</span>
-    <input id="riderIp" type="text" placeholder="192.168.x.x" autocomplete="off">
-    <button onclick="openRiderIp('/')">HUDを開く</button>
-    <button onclick="openRiderIp('/update')" style="color:var(--warn);">OTA</button>
+  <div id="deviceList" class="dev-list">
+    <span class="dev-empty">オンライン機体を待機中（Worker接続で自動表示 / 右上「+保存」で手動登録可）</span>
   </div>
 </div>
 

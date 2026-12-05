@@ -52,6 +52,25 @@ const CORS_HEADERS: Record<string, string> = {
 type PersistMode = "auto" | "on" | "off";
 const HUB_SESSION_NAME = "kv40-main-session-v2";
 const DAILY_WRITE_LIMIT = 80000; // Free枠 100,000 rows_written/日 の80%で安全停止
+const DEVICE_TTL_MS = 15 * 60 * 1000; // 15分無応答でメモリから自動削除
+const DEVICE_ONLINE_MS = 150 * 1000;  // 2.5分以内をオンライン扱い
+
+interface DevicePresence {
+  mac: string;
+  vehicle: string;
+  ap_ssid: string;
+  ip: string;
+  ssid: string;
+  rssi: number;
+  vesc: boolean;
+  cam: boolean;
+  imu: boolean;
+  gps: boolean;
+  sat: number;
+  heap: number;
+  vb: number;
+  last_seen_ms: number;
+}
 
 function isValidPersistMode(v: unknown): v is PersistMode {
   return v === "auto" || v === "on" || v === "off";
@@ -137,6 +156,7 @@ export default {
 
     if (
       (url.pathname === "/api/ingest" ||
+        url.pathname === "/api/presence" ||
         url.pathname === "/api/clear" ||
         url.pathname === "/api/delete_run" ||
         url.pathname === "/api/config") &&
@@ -165,6 +185,7 @@ export default {
       url.pathname === "/api/history" ||
       url.pathname === "/api/runs" ||
       url.pathname === "/api/stats" ||
+      url.pathname === "/api/devices" ||
       url.pathname === "/api/config"
     ) {
       return stub.fetch(request);
@@ -183,6 +204,7 @@ export class TelemetryHub implements DurableObject {
   private persistMode: PersistMode = "auto";
   private dailyDay = "";
   private dailyWrites = 0;
+  private devices = new Map<string, DevicePresence>();
 
   constructor(state: DurableObjectState) {
     this.state = state;
@@ -217,6 +239,24 @@ export class TelemetryHub implements DurableObject {
     const saved = [...this.sql.exec(`SELECT v FROM kv_settings WHERE k = 'persist_mode'`)];
     if (saved.length > 0 && isValidPersistMode(saved[0].v)) {
       this.persistMode = saved[0].v;
+    }
+
+    // Hibernation復帰時に機体一覧を復元 (1行のみ読込)
+    const savedDevs = [...this.sql.exec(`SELECT v FROM kv_settings WHERE k = 'devices_json'`)];
+    if (savedDevs.length > 0) {
+      try {
+        const arr = JSON.parse(String(savedDevs[0].v)) as DevicePresence[];
+        const nowInit = Date.now();
+        if (Array.isArray(arr)) {
+          for (const d of arr) {
+            if (d && d.mac && nowInit - Number(d.last_seen_ms || 0) <= DEVICE_TTL_MS) {
+              this.devices.set(String(d.mac), d);
+            }
+          }
+        }
+      } catch {
+        // 破損時は空で継続
+      }
     }
 
     // 既存データから runs_meta を初回のみバックフィル
@@ -259,6 +299,38 @@ export class TelemetryHub implements DurableObject {
       limit_reached: this.dailyWrites >= DAILY_WRITE_LIMIT,
       ws_clients: this.state.getWebSockets().length,
     };
+  }
+
+  private getDevicesPayload(nowMs: number) {
+    for (const [k, v] of this.devices.entries()) {
+      if (nowMs - v.last_seen_ms > DEVICE_TTL_MS) {
+        this.devices.delete(k);
+      }
+    }
+    return [...this.devices.values()]
+      .sort((a, b) => b.last_seen_ms - a.last_seen_ms)
+      .map((d) => ({
+        ...d,
+        online: nowMs - d.last_seen_ms <= DEVICE_ONLINE_MS,
+        age_sec: Math.max(0, Math.round((nowMs - d.last_seen_ms) / 1000)),
+      }));
+  }
+
+  private broadcastDevices(nowMs: number): void {
+    const sockets = this.state.getWebSockets();
+    if (sockets.length === 0) return;
+    const msg = JSON.stringify({
+      type: "devices",
+      now_ms: nowMs,
+      devices: this.getDevicesPayload(nowMs),
+    });
+    for (const ws of sockets) {
+      try {
+        ws.send(msg);
+      } catch {
+        // 切断済みソケットは無視
+      }
+    }
   }
 
   private broadcastConfig(nowMs: number): void {
@@ -314,11 +386,80 @@ export class TelemetryHub implements DurableObject {
       this.state.acceptWebSocket(server);
 
       server.send(JSON.stringify({ type: "config", ...this.getConfigPayload(nowMs) }));
+      server.send(JSON.stringify({ type: "devices", now_ms: nowMs, devices: this.getDevicesPayload(nowMs) }));
       const recent = this.queryRecentFrames(60);
       if (recent.length > 0) {
         server.send(JSON.stringify({ type: "history", frames: recent }));
       }
       return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // ローカル機体プレゼンス登録 (SQLite書込ゼロ・DOメモリのみ)
+    if (url.pathname === "/api/presence" && request.method === "POST") {
+      let body: Record<string, unknown> = {};
+      try {
+        body = (await request.json()) as Record<string, unknown>;
+      } catch {
+        return new Response(JSON.stringify({ ok: false, error: "invalid_json" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+        });
+      }
+      const mac = String(body.mac || "").trim().toUpperCase();
+      if (!mac) {
+        return new Response(JSON.stringify({ ok: false, error: "missing_mac" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+        });
+      }
+      const vehicle = String(body.vehicle || "KV40-01").trim().slice(0, 24) || "KV40-01";
+      const entry: DevicePresence = {
+        mac,
+        vehicle,
+        ap_ssid: String(body.ap_ssid || `${vehicle}-HUD`).trim().slice(0, 32),
+        ip: String(body.ip || "").trim().slice(0, 40),
+        ssid: String(body.ssid || "").trim().slice(0, 32),
+        rssi: Number(body.rssi ?? 0),
+        vesc: Boolean(body.vesc),
+        cam: Boolean(body.cam),
+        imu: Boolean(body.imu),
+        gps: Boolean(body.gps),
+        sat: Number(body.sat ?? 0),
+        heap: Number(body.heap ?? 0),
+        vb: Number(body.vb ?? 0),
+        last_seen_ms: nowMs,
+      };
+      const prev = this.devices.get(mac);
+      const changed =
+        !prev ||
+        prev.vehicle !== entry.vehicle ||
+        prev.ap_ssid !== entry.ap_ssid ||
+        prev.ip !== entry.ip ||
+        prev.ssid !== entry.ssid ||
+        prev.vesc !== entry.vesc ||
+        prev.cam !== entry.cam ||
+        prev.imu !== entry.imu ||
+        prev.gps !== entry.gps ||
+        nowMs - prev.last_seen_ms > 5 * 60 * 1000;
+      this.devices.set(mac, entry);
+      if (changed) {
+        this.sql.exec(
+          `INSERT INTO kv_settings (k, v) VALUES ('devices_json', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
+          JSON.stringify([...this.devices.values()])
+        );
+      }
+      this.broadcastDevices(nowMs);
+      return new Response(JSON.stringify({ ok: true, count: this.devices.size }), {
+        headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+      });
+    }
+
+    // オンライン機体一覧取得 (SQLite読込ゼロ)
+    if (url.pathname === "/api/devices") {
+      return new Response(
+        JSON.stringify({ now_ms: nowMs, devices: this.getDevicesPayload(nowMs) }),
+        { headers: { "Content-Type": "application/json", ...CORS_HEADERS } }
+      );
     }
 
     // DB保存モード・日次消費量の取得 / 更新

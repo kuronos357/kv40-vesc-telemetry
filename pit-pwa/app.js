@@ -17,25 +17,154 @@ if (location.protocol === "https:" && /^http:\/\/(localhost|127\.0\.0\.1)/i.test
 }
 urlInput.value = savedWorkerUrl;
 
-// --- 車載ライダーPWA (LAN IP直指定・保存) ---
+// --- ローカル機体接続 (Worker自動検出 + localStorage手動保存リスト) ---
 const riderIpInput = document.getElementById("riderIp");
+const riderLabelInput = document.getElementById("riderLabel");
+let cloudDevices = [];
+let savedDevices = [];
+try {
+  const raw = JSON.parse(localStorage.getItem("kv40_saved_devices") || "[]");
+  if (Array.isArray(raw)) savedDevices = raw.filter((d) => d && d.host);
+} catch {
+  savedDevices = [];
+}
 if (riderIpInput) {
   riderIpInput.value = localStorage.getItem("kv40_rider_ip") || "";
   riderIpInput.addEventListener("change", () => {
     localStorage.setItem("kv40_rider_ip", riderIpInput.value.trim());
+    renderDeviceList();
   });
+}
+function normalizeHost(raw) {
+  return String(raw || "").trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
 }
 function openRiderIp(path = "/") {
   if (!riderIpInput) return;
-  let host = riderIpInput.value.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  const host = normalizeHost(riderIpInput.value);
   if (!host) {
-    alert("マイコンのLAN IPアドレス（例: 192.168.10.152）を入力してください");
+    alert("マイコンのLAN IPアドレス（例: 192.168.10.153）を入力または下のリストから選択してください");
     riderIpInput.focus();
     return;
   }
   localStorage.setItem("kv40_rider_ip", host);
   window.open(`http://${host}${path}`, "_blank", "noopener");
 }
+function saveCurrentDeviceBookmark() {
+  if (!riderIpInput) return;
+  const host = normalizeHost(riderIpInput.value);
+  if (!host) {
+    alert("保存するIPまたはホスト名を入力してください");
+    riderIpInput.focus();
+    return;
+  }
+  const label = (riderLabelInput?.value || "").trim() || host;
+  const idx = savedDevices.findIndex((d) => d.host === host);
+  if (idx >= 0) savedDevices[idx].label = label;
+  else savedDevices.unshift({ label, host });
+  localStorage.setItem("kv40_saved_devices", JSON.stringify(savedDevices));
+  localStorage.setItem("kv40_rider_ip", host);
+  renderDeviceList();
+}
+function removeSavedDevice(host, ev) {
+  if (ev) ev.stopPropagation();
+  savedDevices = savedDevices.filter((d) => d.host !== host);
+  localStorage.setItem("kv40_saved_devices", JSON.stringify(savedDevices));
+  renderDeviceList();
+}
+function selectLocalDevice(host, label) {
+  if (riderIpInput) {
+    riderIpInput.value = host;
+    localStorage.setItem("kv40_rider_ip", host);
+  }
+  if (riderLabelInput && label) riderLabelInput.value = label;
+  renderDeviceList();
+}
+function escHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function renderDeviceList() {
+  const box = document.getElementById("deviceList");
+  if (!box) return;
+  const curHost = normalizeHost(riderIpInput?.value || "");
+  const parts = [];
+
+  for (const d of cloudDevices) {
+    const host = normalizeHost(d.ip);
+    if (!host) continue;
+    const macTail = String(d.mac || "").replace(/:/g, "").slice(-4) || "----";
+    const ageSec = typeof d.age_sec === "number" ? d.age_sec : Math.max(0, Math.round((Date.now() - Number(d.last_seen_ms || 0)) / 1000));
+    const online = d.online !== false && ageSec <= 150;
+    const dotCls = online ? "ok" : "warn";
+    const selCls = curHost === host ? " selected" : "";
+    const ageStr = ageSec < 60 ? `${ageSec}s前` : `${Math.floor(ageSec / 60)}m前`;
+    const chks = [
+      `<span class="chk ${d.vesc ? "ok" : "warn"}">VESC:${d.vesc ? "OK" : "NO"}</span>`,
+      `<span class="chk ${d.cam ? "ok" : "err"}">CAM:${d.cam ? "OK" : "ERR"}</span>`,
+      `<span class="chk ${d.imu ? "ok" : "err"}">IMU:${d.imu ? "OK" : "ERR"}</span>`,
+      `<span class="chk ${d.gps ? "ok" : ""}">GPS:${d.gps ? `FIX(${d.sat || 0})` : `0`}</span>`,
+      d.heap ? `<span class="chk">HEAP:${d.heap}K</span>` : "",
+    ].join("");
+    parts.push(`
+      <div class="dev-card${selCls}" onclick="selectLocalDevice('${escHtml(host)}','${escHtml(d.vehicle || "")}')">
+        <div class="dev-meta">
+          <div class="dev-head"><i class="dot ${dotCls}"></i>${escHtml(d.vehicle || "KV40")} [${escHtml(macTail)}] · ${escHtml(host)}</div>
+          <div class="dev-sub">LAN:${escHtml(d.ssid || "--")} (${d.rssi ?? 0}dBm) | AP:${escHtml(d.ap_ssid || "--")} | ${ageStr}</div>
+          <div class="dev-chk">${chks}</div>
+        </div>
+        <div class="dev-acts" onclick="event.stopPropagation()">
+          <a href="http://${escHtml(host)}/" target="_blank" rel="noopener">開発UI</a>
+          <a class="rider" href="http://${escHtml(host)}/rider" target="_blank" rel="noopener">ライダー</a>
+          <a class="ota" href="http://${escHtml(host)}/update" target="_blank" rel="noopener">OTA</a>
+        </div>
+      </div>
+    `);
+  }
+
+  for (const s of savedDevices) {
+    const host = normalizeHost(s.host);
+    if (!host) continue;
+    const selCls = curHost === host ? " selected" : "";
+    parts.push(`
+      <div class="dev-card${selCls}" onclick="selectLocalDevice('${escHtml(host)}','${escHtml(s.label || "")}')">
+        <div class="dev-meta">
+          <div class="dev-head">★ ${escHtml(s.label || host)}</div>
+          <div class="dev-sub">${escHtml(host)} (手動保存)</div>
+        </div>
+        <div class="dev-acts" onclick="event.stopPropagation()">
+          <a href="http://${escHtml(host)}/" target="_blank" rel="noopener">開発UI</a>
+          <a class="rider" href="http://${escHtml(host)}/rider" target="_blank" rel="noopener">ライダー</a>
+          <a class="ota" href="http://${escHtml(host)}/update" target="_blank" rel="noopener">OTA</a>
+          <button class="del" onclick="removeSavedDevice('${escHtml(host)}', event)" title="削除">×</button>
+        </div>
+      </div>
+    `);
+  }
+
+  box.innerHTML = parts.length
+    ? parts.join("")
+    : `<span class="dev-empty">オンライン機体なし（マイコンがLAN接続すると自動で表示されます / 右上「+保存」で手動登録可）</span>`;
+}
+async function fetchCloudDevices() {
+  const base = urlInput.value.trim().replace(/\/+$/, "");
+  if (!base) {
+    renderDeviceList();
+    return;
+  }
+  try {
+    const r = await fetch(base + "/api/devices");
+    if (r.ok) {
+      const data = await r.json();
+      if (Array.isArray(data.devices)) {
+        cloudDevices = data.devices;
+        renderDeviceList();
+      }
+    }
+  } catch {
+    renderDeviceList();
+  }
+}
+renderDeviceList();
+setInterval(renderDeviceList, 15000);
 
 let ws = null;
 let wsReconnectTimer = null;
@@ -810,6 +939,9 @@ function connectWorker(isAutoRetry = false) {
     const msg = JSON.parse(ev.data);
     if (msg.type === "config") {
       updateCloudConfigUI(msg);
+    } else if (msg.type === "devices" && Array.isArray(msg.devices)) {
+      cloudDevices = msg.devices;
+      renderDeviceList();
     } else if (msg.type === "history") {
       // 履歴リプレイは重複保存を防ぐため表示のみ
       ingestFrames(msg.frames, false, "history");
@@ -1086,5 +1218,6 @@ function clearLaps() {
 openLocalDb().then(() => {
   refreshRuns();
   fetchCloudConfig();
+  fetchCloudDevices();
   if (urlInput.value.trim()) connectWorker();
 });

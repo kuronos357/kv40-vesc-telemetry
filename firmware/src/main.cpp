@@ -313,6 +313,40 @@ static uint32_t gLastActivityMs = 0;
 static bool gHasActivityEver = false;
 static String gActiveSsid;
 static String gActivePass;
+static String gApSsid = FALLBACK_AP_SSID;
+static String gMdnsHost = "kv40";
+
+static String buildApSsid(const String& veh) {
+    String v = veh;
+    v.trim();
+    if (v.isEmpty()) v = VEHICLE_ID;
+    String s = v + "-HUD";
+    if (s.length() > 31) s = s.substring(0, 31);
+    return s;
+}
+
+static String buildMdnsHost(const String& veh) {
+    String v = veh;
+    v.trim();
+    if (v.isEmpty() || v.equalsIgnoreCase("KV40-01")) return "kv40";
+    String out;
+    for (size_t i = 0; i < v.length() && out.length() < 24; ++i) {
+        char c = v[i];
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') out += c;
+        else if (c >= 'A' && c <= 'Z') out += static_cast<char>(c - 'A' + 'a');
+        else if (c == '_' || c == ' ') out += '-';
+    }
+    return out.isEmpty() ? String("kv40") : out;
+}
+
+static String buildPresenceUrl(const String& ingestUrl) {
+    if (ingestUrl.length() <= 8 || ingestUrl.indexOf("<your-subdomain>") >= 0) return "";
+    int idx = ingestUrl.indexOf("/api/ingest");
+    if (idx > 0) return ingestUrl.substring(0, idx) + "/api/presence";
+    int slash = ingestUrl.indexOf('/', 8);
+    if (slash > 0) return ingestUrl.substring(0, slash) + "/api/presence";
+    return ingestUrl + "/api/presence";
+}
 static volatile bool gApReady = false;
 static volatile bool gNetReady = false;
 static volatile bool gHttpReady = false;
@@ -844,12 +878,13 @@ String buildHudJson(const TelemetryFrame& f) {
     doc["minv"]  = (gVescMotorInvert >= 0) ? gVescMotorInvert : (gCfg.motorInvert ? 1 : 0);
     doc["hrot"]  = gCfg.hudRot;
     bool staOk = (WiFi.status() == WL_CONNECTED);
-    doc["ssid"]  = staOk ? WiFi.SSID() : String(FALLBACK_AP_SSID);
+    doc["ssid"]  = staOk ? WiFi.SSID() : gApSsid;
     doc["wst"]   = staOk ? 2 : (gApReady ? 1 : 0);
     doc["wssid"] = staOk ? WiFi.SSID() : String("");
     doc["wip"]   = staOk ? WiFi.localIP().toString() : String("");
     doc["wrssi"] = staOk ? WiFi.RSSI() : 0;
     doc["apn"]   = WiFi.softAPgetStationNum();
+    doc["apssid"] = gApSsid;
     doc["brg"]   = gVescBridgeActive ? 1 : 0;
     doc["mode"]  = f.driveMode;
     doc["cut"]   = f.softCut ? 1 : 0;
@@ -916,7 +951,7 @@ void controlAndTelemetryTask(void* param) {
         float thrNorm = 0.0f;
         float cmdA = 0.0f;
         bool testActive = (!gSoftCut && gTestAmps > 0.05f && (now - gTestLastRxMs <= 450));
-        bool softThrActive = (!gSoftCut && gSoftThrNorm > 0.01f && (now - gSoftThrLastRxMs <= 450));
+        bool softThrActive = (!gSoftCut && fabsf(gSoftThrNorm) > 0.01f && (now - gSoftThrLastRxMs <= 450));
         if (gSoftCut) {
             gTestAmps = 0.0f;
             gSoftThrNorm = 0.0f;
@@ -935,7 +970,7 @@ void controlAndTelemetryTask(void* param) {
             }
         }
         if (softThrActive) {
-            thrNorm = constrain(gSoftThrNorm, 0.0f, 1.0f);
+            thrNorm = constrain(gSoftThrNorm, -1.0f, 1.0f);
         }
 
         if (!gCfg.demoMode && !gVescBridgeActive && gVescUartMutex &&
@@ -952,9 +987,32 @@ void controlAndTelemetryTask(void* param) {
                 xSemaphoreTake(gStateMutex, portMAX_DELAY);
                 snap = gLatest;
                 xSemaphoreGive(gStateMutex);
-                cmdA = applyControlPolicy(thrNorm, snap);
-                wasTestDriving = true;
-                vesc.setCurrent(cmdA);
+                if (thrNorm < -0.01f) {
+                    // 運搬用バック: 前進回転中(duty > +2%)は安全のためブロック
+                    if (snap.vescOk && snap.duty > 0.02f) {
+                        cmdA = 0.0f;
+                    } else {
+                        float db = constrain(gCfg.thrDeadband, 0.0f, 0.30f);
+                        float mag = fabsf(thrNorm);
+                        if (mag <= db) {
+                            cmdA = 0.0f;
+                        } else {
+                            float scaled = (mag - db) / max(0.05f, 1.0f - db);
+                            float revMax = min(REVERSE_MAX_CURRENT_A, gCfg.modeMaxA[gDriveMode % 3]);
+                            float targetA = scaled * revMax;
+                            if (snap.vescOk && snap.vBat > 5.0f && snap.vBat < gCfg.lowVoltWarn) {
+                                targetA = min(targetA, 5.0f);
+                            }
+                            cmdA = -max(0.0f, targetA);
+                        }
+                    }
+                    wasTestDriving = true;
+                    vesc.setCurrentSigned(cmdA, -REVERSE_MAX_CURRENT_A);
+                } else {
+                    cmdA = applyControlPolicy(thrNorm, snap);
+                    wasTestDriving = true;
+                    vesc.setCurrent(cmdA);
+                }
             } else if (wasTestDriving) {
                 wasTestDriving = false;
                 gTestAmps = 0.0f;
@@ -1152,7 +1210,7 @@ void controlAndTelemetryTask(void* param) {
                 const char* upSt   = (cm == 1) ? "ON" : (cm == 2 ? "OFF" : "AUTO");
                 String staIp = staOk ? WiFi.localIP().toString() : String("0.0.0.0");
                 String apIp  = gApReady ? WiFi.softAPIP().toString() : String("0.0.0.0");
-                String curSsid = staOk ? WiFi.SSID() : String(FALLBACK_AP_SSID);
+                String curSsid = staOk ? WiFi.SSID() : gApSsid;
                 char diagBuf[384];
                 snprintf(
                     diagBuf, sizeof(diagBuf),
@@ -1195,6 +1253,9 @@ void cloudUplinkTask(void* param) {
     http.setTimeout(4000);
     bool httpReady = false;
     uint32_t lastReconnectTryMs = 0;
+    uint32_t lastPresenceMs = 0;
+    bool presenceSentOnce = false;
+    String lastPresenceIp;
     uint8_t failStreak = 0;
 
     while (true) {
@@ -1211,6 +1272,7 @@ void cloudUplinkTask(void* param) {
                 http.end();
                 httpReady = false;
             }
+            presenceSentOnce = false;
             // APへ端末が接続中の間はバックグラウンド再スキャンを抑止しAPの途切れを防ぐ
             // 明示的な再接続要求(gStaReconnectReq)またはAP接続台数0のときのみ15秒周期で試行
             bool apBusy = (WiFi.softAPgetStationNum() > 0);
@@ -1231,6 +1293,61 @@ void cloudUplinkTask(void* param) {
             }
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
+        }
+
+        // ローカル機体プレゼンス送信 (起動直後 / IP変化時 / 60秒周期 / SQLite書込ゼロ)
+        String curIp = WiFi.localIP().toString();
+        uint32_t nowMs = millis();
+        bool duePresence = !presenceSentOnce || (curIp != lastPresenceIp) || (nowMs - lastPresenceMs >= 60000UL);
+        if (ENABLE_CLOUD_UPLINK && duePresence) {
+            String pUrl = buildPresenceUrl(gCfg.url);
+            if (pUrl.length() > 8) {
+                TelemetryFrame snap;
+                xSemaphoreTake(gStateMutex, portMAX_DELAY);
+                snap = gLatest;
+                xSemaphoreGive(gStateMutex);
+                JsonDocument pdoc;
+                pdoc["mac"]     = WiFi.macAddress();
+                pdoc["vehicle"] = gCfg.veh;
+                pdoc["ap_ssid"] = gApSsid;
+                pdoc["ip"]      = curIp;
+                pdoc["ssid"]    = WiFi.SSID();
+                pdoc["rssi"]    = WiFi.RSSI();
+                pdoc["vesc"]    = snap.vescOk;
+                pdoc["cam"]     = gCamReady;
+                pdoc["imu"]     = gImuReady;
+                pdoc["gps"]     = snap.gpsFix;
+                pdoc["sat"]     = snap.sats;
+                pdoc["heap"]    = static_cast<uint32_t>(ESP.getFreeHeap() / 1024);
+                pdoc["vb"]      = r2(snap.vBat);
+                String pBody;
+                serializeJson(pdoc, pBody);
+
+                WiFiClientSecure pClient;
+                pClient.setInsecure();
+                HTTPClient pHttp;
+                pHttp.setTimeout(3500);
+                int pCode = -1;
+                if (pHttp.begin(pClient, pUrl)) {
+                    pHttp.addHeader("Content-Type", "application/json");
+                    pHttp.addHeader("X-KV40-Key", gCfg.key);
+                    pCode = pHttp.POST(pBody);
+                    pHttp.end();
+                }
+                if (pCode >= 200 && pCode < 300) {
+                    presenceSentOnce = true;
+                    lastPresenceIp = curIp;
+                    lastPresenceMs = nowMs;
+                    Serial.printf("[PRESENCE] OK (%d) %s -> %s\n", pCode, curIp.c_str(), gCfg.veh.c_str());
+                } else {
+                    // 失敗時は15秒後に再試行
+                    lastPresenceMs = (nowMs > 45000UL) ? (nowMs - 45000UL) : 0;
+                    Serial.printf("[PRESENCE] Failed (%d)\n", pCode);
+                }
+            } else {
+                presenceSentOnce = true;
+                lastPresenceMs = nowMs;
+            }
         }
 
         uint8_t cm = gCloudMode;
@@ -1378,10 +1495,10 @@ void onWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
     } else if (strcmp(cmd, "soft_thr") == 0) {
         if (!gSoftCut && !gOtaInProgress && !gVescBridgeActive) {
             float v = doc["val"] | 0.0f;
-            v = constrain(v, 0.0f, 1.0f);
+            v = constrain(v, -1.0f, 1.0f);
             gSoftThrNorm = v;
             gSoftThrLastRxMs = millis();
-            if (v <= 0.01f && gVescUartMutex && xSemaphoreTake(gVescUartMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+            if (fabsf(v) <= 0.01f && gVescUartMutex && xSemaphoreTake(gVescUartMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
                 vesc.setCurrent(0.0f);
                 xSemaphoreGive(gVescUartMutex);
             }
@@ -1547,24 +1664,26 @@ void setup() {
         gActivePass = gCfg.pass;
     }
 
-    // STA接続結果にかかわらず管理用 SoftAP を常時起動（STA接続済みの場合は同チャンネルで同期）
-    gApReady = WiFi.softAP(FALLBACK_AP_SSID, FALLBACK_AP_PASS);
+    // STA接続結果にかかわらず管理用 SoftAP (<機体ID>-HUD) を常時起動
+    gApSsid   = buildApSsid(gCfg.veh);
+    gMdnsHost = buildMdnsHost(gCfg.veh);
+    gApReady  = WiFi.softAP(gApSsid.c_str(), FALLBACK_AP_PASS);
     WiFi.setTxPower(WIFI_POWER_15dBm); // AtomS3Rの瞬間電流スパイクによるWi-Fi切断を防止
     gNetReady = staConnected || gApReady;
     if (staConnected) {
         String msg = "[WiFi] STA Connected: " + gActiveSsid + " IP=" + WiFi.localIP().toString()
-                   + " | AP=" + String(FALLBACK_AP_SSID) + "(" + WiFi.softAPIP().toString() + ")";
-        Serial.println("\n" + msg + " (http://kv40.local/)");
+                   + " | AP=" + gApSsid + "(" + WiFi.softAPIP().toString() + ")";
+        Serial.println("\n" + msg + " (http://" + gMdnsHost + ".local/)");
         appendWebLog(msg);
     } else {
-        String msg = "[WiFi] STA Offline | AP Ready: " + String(FALLBACK_AP_SSID) + " IP=" + WiFi.softAPIP().toString();
+        String msg = "[WiFi] STA Offline | AP Ready: " + gApSsid + " IP=" + WiFi.softAPIP().toString();
         Serial.println("\n" + msg);
         appendWebLog(msg);
     }
-    if (MDNS.begin("kv40")) {
+    if (MDNS.begin(gMdnsHost.c_str())) {
         MDNS.addService("http", "tcp", 80);
         MDNS.addService("vesc", "tcp", VESC_TCP_PORT);
-        Serial.println("[mDNS] Started: http://kv40.local/");
+        Serial.printf("[mDNS] Started: http://%s.local/\n", gMdnsHost.c_str());
     }
 
     // lwIP TCP/IPスタック起動完了後にPort 81 MJPEGストリームサーバーを起動
@@ -1692,15 +1811,16 @@ void setup() {
             po["fullA"]       = r1(gPresets[i].fullA);
         }
         bool staOk = (WiFi.status() == WL_CONNECTED);
-        doc["activeSsid"]   = staOk ? WiFi.SSID() : String(FALLBACK_AP_SSID);
+        doc["activeSsid"]   = staOk ? WiFi.SSID() : gApSsid;
         doc["ip"]           = staOk ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
         doc["staConnected"] = staOk;
         doc["staSsid"]      = staOk ? WiFi.SSID() : String("");
         doc["staIp"]        = staOk ? WiFi.localIP().toString() : String("");
         doc["staRssi"]      = staOk ? WiFi.RSSI() : 0;
-        doc["apSsid"]       = FALLBACK_AP_SSID;
+        doc["apSsid"]       = gApSsid;
         doc["apIp"]         = WiFi.softAPIP().toString();
         doc["apClients"]    = WiFi.softAPgetStationNum();
+        doc["mac"]          = WiFi.macAddress();
         doc["freeHeap"]     = ESP.getFreeHeap();
         doc["minFreeHeap"]  = ESP.getMinFreeHeap();
         doc["vescPort"]     = VESC_TCP_PORT;

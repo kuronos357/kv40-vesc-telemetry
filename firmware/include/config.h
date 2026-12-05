@@ -30,8 +30,10 @@ struct WifiCred {
 static constexpr uint16_t VESC_TCP_PORT = 65102;
 
 // HUD テスト駆動 (長押しデッドマン式) の既定電流・安全上限 [A]
-static constexpr float TEST_DRIVE_DEFAULT_A = 3.0f;
-static constexpr float TEST_DRIVE_MAX_A     = 8.0f;
+static constexpr float TEST_DRIVE_DEFAULT_A  = 3.0f;
+static constexpr float TEST_DRIVE_MAX_A      = 8.0f;
+// 開発モード 運搬用バック (ソフトスロットル負側) の安全上限電流 [A]
+static constexpr float REVERSE_MAX_CURRENT_A = 10.0f;
 
 // --- Cloudflare Workers テレメトリ送信設定 ---
 static const char* VEHICLE_ID     = "KV40-01";

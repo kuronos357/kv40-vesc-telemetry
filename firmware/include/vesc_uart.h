@@ -95,10 +95,25 @@ public:
         return true;
     }
 
-    // モーター電流指令 [A] (回生禁止のため負値は0にクランプ)
+    // モーター電流指令 [A] (通常前進用: 負値は0にクランプ)
     void setCurrent(float currentA) {
         if (!_serial) return;
         if (currentA < 0.0f) currentA = 0.0f;
+        int32_t scaled = static_cast<int32_t>(currentA * 1000.0f);
+        uint8_t payload[5];
+        payload[0] = COMM_SET_CURRENT;
+        payload[1] = (scaled >> 24) & 0xFF;
+        payload[2] = (scaled >> 16) & 0xFF;
+        payload[3] = (scaled >> 8) & 0xFF;
+        payload[4] = scaled & 0xFF;
+        sendPacket(payload, 5);
+    }
+
+    // 符号付きモーター電流指令 [A] (開発モードの停車時バック用: minReverseA..60A に制限)
+    void setCurrentSigned(float currentA, float minReverseA = -10.0f) {
+        if (!_serial) return;
+        float lo = min(0.0f, minReverseA);
+        currentA = constrain(currentA, lo, 60.0f);
         int32_t scaled = static_cast<int32_t>(currentA * 1000.0f);
         uint8_t payload[5];
         payload[0] = COMM_SET_CURRENT;
@@ -314,9 +329,9 @@ public:
         memcpy(origCopy, buf, 484);
 
         writeFloat32BE(buf, 1 + 8,  motMax);
-        writeFloat32BE(buf, 1 + 12, 0.0f);   // l_current_min = 0A (回生・ブレーキ0A維持)
+        writeFloat32BE(buf, 1 + 12, -10.0f); // l_current_min = -10A (運搬時バック許可 / 電池回生は下の0Aで厳守)
         writeFloat32BE(buf, 1 + 16, batMax);
-        writeFloat32BE(buf, 1 + 20, 0.0f);   // l_in_current_min = 0A
+        writeFloat32BE(buf, 1 + 20, 0.0f);   // l_in_current_min = 0A (電池への回生充電禁止)
         writeFloat32BE(buf, 1 + 28, absMax); // l_abs_current_max
         writeInt16BE(buf, 1 + 50, 80);       // l_min_vin = 8.0V (DRV8302下限)
         writeInt16BE(buf, 1 + 54, cStartRaw);
