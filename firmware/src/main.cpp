@@ -288,7 +288,7 @@ struct TelemetryFrame {
     float vescAdcVolt  = 0.0f; // VESC ADC1 実測電位 [V]
     float vescAdc2Volt = 0.0f; // VESC ADC2 実測電位 [V]
     float vescAdcLevel = 0.0f; // VESC ADC1 デコード開度 [0.0..1.0]
-    float mcuAdcVolt   = 0.0f; // AtomS3R G7 実測電位 [V]
+    float mcuAdcVolt   = 0.0f; // AtomS3R G8 実測電位 [V]
     float cmdCurrentA = 0.0f;
     uint8_t driveMode = 0;
     bool softCut = false;

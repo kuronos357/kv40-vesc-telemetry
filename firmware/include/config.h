@@ -11,7 +11,7 @@
 
 // スロットル制御モード:
 // 0 = VESC直結 (フェーズ1: 最低ライン走行確保 / AtomS3Rは監視＆緊急カット可能)
-// 1 = マイコン全権限 (フェーズ2: GPIO 7でスロットルADCを読み、applyControlPolicy()経由でVESCへUART電流指令)
+// 1 = マイコン全権限 (フェーズ2: GPIO 8でスロットルADCを読み、applyControlPolicy()経由でVESCへUART電流指令)
 #define THROTTLE_MODE 0
 
 // --- Wi-Fi・クラウド機密設定（secrets.h に分離、未作成時は secrets.example.h を使用） ---
@@ -65,9 +65,9 @@ static constexpr float BATTERY_LOW_VOLT_WARN = 42.0f; // 1.05V/cell 警告ライ
 static constexpr float BATTERY_HIGH_VOLT_WARN = 56.5f; // FSESC 4.12 60V定格保護警告
 
 // --- スロットル・制御リミット設定 (THROTTLE_MODE == 1 用) ---
-static constexpr int   PIN_THROTTLE_ADC   = 7;      // 底面空きピン GPIO 7 (ADC1_CH6)
-static constexpr int   THROTTLE_ADC_MIN   = 950;    // 0.8V相当 (12bit ADC 0-4095)
-static constexpr int   THROTTLE_ADC_MAX   = 3400;   // 2.7V相当
+static constexpr int   PIN_THROTTLE_ADC   = 8;      // 底面空きピン GPIO 8 (ADC1_CH7)
+static constexpr int   THROTTLE_ADC_MIN   = 1166;   // 0.90V相当 (実測アイドル0.82V+余裕、FS 3.16V基準)
+static constexpr int   THROTTLE_ADC_MAX   = 2786;   // 2.15V相当 (実測全開2.25V-余裕、FS 3.16V基準)
 static constexpr float THROTTLE_DEADBAND  = 0.05f;  // 5%デッドバンド
 static constexpr float MODE_MAX_CURRENT_A[3] = {
     10.0f, // Mode 0: ECO

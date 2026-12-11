@@ -158,7 +158,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
       <div class="kpi"><div class="k-lbl"><span>BATT A</span><span id="vDIbat">Δ0.0A/s</span></div><div class="k-val" id="vIbat">0.0</div><div class="k-sub">A (レギュ上限 5.0A/本)</div></div>
       <div class="kpi"><div class="k-lbl"><span>MOTOR A</span><span id="vDuty">DUTY 0%</span></div><div class="k-val" id="vImot" style="color:var(--eva)">0.0</div><div class="k-sub">A | MOTOR V <b id="vVmot">0.0</b> V</div></div>
       <div class="kpi"><div class="k-lbl"><span>ESC TEMP</span><span id="vFault">FLT 0</span></div><div class="k-val" id="vTemp">0.0</div><div class="k-sub">℃ | DIR <b id="vDir">--</b></div></div>
-      <div class="kpi"><div class="k-lbl"><span>THROTTLE</span><span id="vCmdA">CMD 0.0A</span></div><div class="k-val" id="vThr">0%</div><div class="k-sub">VESC <b id="vVadc">0.00V</b> | G7 <b id="vG7">0</b></div></div>
+      <div class="kpi"><div class="k-lbl"><span>THROTTLE</span><span id="vCmdA">CMD 0.0A</span></div><div class="k-val" id="vThr">0%</div><div class="k-sub">VESC <b id="vVadc">0.00V</b> | G8 <b id="vG8">0</b></div></div>
     </div>
 
     <div class="grid-3">
@@ -194,7 +194,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
         <h2><span>全センサー・通信詳細</span></h2>
         <table class="kv-table">
           <tr><td>VESC ADC1 / ADC2</td><td id="tVadc">0.00V (0%) / 0.00V</td></tr>
-          <tr><td>AtomS3R G7 ADC</td><td id="tG7">0 (0.00V)</td></tr>
+          <tr><td>AtomS3R G8 ADC</td><td id="tG8">0 (0.00V)</td></tr>
           <tr><td>IMU 加速度 (X/Y/Z)</td><td id="tImu">0.00 / 0.00 / 0.00 G</td></tr>
           <tr><td>GPS 座標 / Fix</td><td id="tGps">NO FIX (sat=0)</td></tr>
           <tr><td>STA / SoftAP</td><td id="tNet">--</td></tr>
@@ -256,7 +256,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
         <div style="background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:10px;font-family:monospace;font-size:11px;">
           <div style="margin-bottom:4px;">VESC ADC1: <b id="cVescAdc" style="color:var(--ok)">0.00V (0%)</b> | ADC2: <b id="cVescAdc2" style="color:var(--warn)">0.00V</b></div>
           <div class="ctrl-row" style="justify-content:space-between;">
-            <span>G7 ADC: <b id="cRawAdc" style="color:var(--accent)">0 (0.00V)</b></span>
+            <span>G8 ADC: <b id="cRawAdc" style="color:var(--accent)">0 (0.00V)</b></span>
             <span class="ctrl-row">
               <button type="button" class="btn" style="padding:4px 8px;" onclick="setAdcMin()">最小セット</button>
               <button type="button" class="btn" style="padding:4px 8px;" onclick="setAdcMax()">最大セット</button>
@@ -264,9 +264,9 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
           </div>
         </div>
         <div class="form-grid">
-          <label class="fld form-full">スロットル制御権限<select id="cThr"><option value="0">Phase1: VESC直結 (監視のみ)</option><option value="1">Phase2: AtomS3R全権限 (GPIO7)</option></select></label>
-          <label class="fld">G7 ADC最小 (0%)<input id="cThrMin" type="number" min="0" max="4095" step="1"></label>
-          <label class="fld">G7 ADC最大 (100%)<input id="cThrMax" type="number" min="0" max="4095" step="1"></label>
+          <label class="fld form-full">スロットル制御権限<select id="cThr"><option value="0">Phase1: VESC直結 (監視のみ)</option><option value="1">Phase2: AtomS3R全権限 (GPIO8)</option></select></label>
+          <label class="fld">G8 ADC最小 (0%)<input id="cThrMin" type="number" min="0" max="4095" step="1"></label>
+          <label class="fld">G8 ADC最大 (100%)<input id="cThrMax" type="number" min="0" max="4095" step="1"></label>
           <label class="fld">スロットル不感帯 [%]<input id="cThrDb" type="number" min="0" max="30" step="1"></label>
           <label class="fld">テスト駆動 [A] (最大8A)<input id="cTestA" type="number" min="0.5" max="8" step="0.5"></label>
           <label class="fld">モーター回転方向 (VESC)<select id="cMotInv"><option value="1">反転 ON (現在の正方向)</option><option value="0">標準 OFF (逆回転)</option></select></label>
@@ -928,7 +928,7 @@ function connectWs(){
     document.getElementById('vThr').textContent = thrPct + '%';
     document.getElementById('vCmdA').textContent = 'CMD ' + (d.cmda || 0).toFixed(1) + 'A';
     document.getElementById('vVadc').textContent = (d.vadv || 0).toFixed(2) + 'V';
-    document.getElementById('vG7').textContent = d.adc ?? 0;
+    document.getElementById('vG8').textContent = d.adc ?? 0;
     const cmdA = d.cmda || 0;
     const softTag = softThrVal > 0 ? ('FWD +' + softThrVal + '%') : (softThrVal < 0 ? ('REV ' + softThrVal + '%') : 'SOFT 0%');
     document.getElementById('softThrLbl').textContent = softTag + ' (' + (cmdA > 0 ? '+' : '') + cmdA.toFixed(1) + 'A)';
@@ -936,7 +936,7 @@ function connectWs(){
     if(d.adc !== undefined){
       lastRawAdc = d.adc;
       document.getElementById('cRawAdc').textContent = d.adc + ' (' + (d.madv || 0).toFixed(2) + 'V)';
-      document.getElementById('tG7').textContent = d.adc + ' (' + (d.madv || 0).toFixed(2) + 'V)';
+      document.getElementById('tG8').textContent = d.adc + ' (' + (d.madv || 0).toFixed(2) + 'V)';
     }
     const vadcStr = (d.vadv || 0).toFixed(2) + 'V (' + Math.round((d.vadl || 0) * 100) + '%)';
     document.getElementById('cVescAdc').textContent = vadcStr;

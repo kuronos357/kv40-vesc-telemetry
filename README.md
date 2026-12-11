@@ -68,7 +68,7 @@ flowchart TB
 | Atomic GPS UART1 | `RX = G5`, `TX = G6` | 115200 bps |
 | 内蔵 IMU (BMI270/BMM150) | `SDA = G45`, `SCL = G0` | I2C |
 | 内蔵カメラ (GC0308) | `PWDN = -1`, `POWER = G18 (LOW=ON)` | 詳細は `firmware/include/config.h` 参照 |
-| スロットル ADC (予備) | `GPIO 7` (`ADC1_CH6`) | `THROTTLE_MODE = 1` 時のみ使用 |
+| スロットル ADC (予備) | `GPIO 8` (`ADC1_CH7`) | `THROTTLE_MODE = 1` 時のみ使用 |
 
 ## 主な機能
 
