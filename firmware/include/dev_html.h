@@ -9,6 +9,9 @@ static const char DEV_HTML[] PROGMEM = R"rawliteral(
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" type="image/png" href="/icon-dev.png">
+<link rel="apple-touch-icon" href="/icon-dev.png">
+<link rel="manifest" href="/manifest-dev.json">
 <title>KV-40 開発者モード</title>
 <style>
 :root{
@@ -91,7 +94,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
 <body>
 <header>
   <div class="brand">
-    <h1>KV-40 開発者モード</h1>
+    <h1 id="devTitle">KV-40 開発者モード</h1>
     <span class="badge" id="hdrHost">LAN / DEV</span>
   </div>
   <div class="leds">
@@ -103,8 +106,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
     <span class="led" style="color:var(--muted)">HEAP:<b id="vHeap">--</b>KB</span>
   </div>
   <div class="hdr-links">
-    <a class="btn" href="/rider">ライダーUI</a>
-    <a class="btn active" href="/update">OTAページ</a>
+    <a class="btn" href="/rider">ライダーUI確認</a>
     <button class="btn err" onclick="rebootMcu()">再起動</button>
   </div>
 </header>
@@ -133,6 +135,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
         <button class="btn" onclick="resetTrip()">TRIP RST</button>
         <button class="btn" id="btnCloud" onclick="cycleCloud()">UP: AUTO</button>
         <button class="btn" id="btnCam" onclick="toggleCam()">CAM: OFF</button>
+        <button class="btn" id="camRotBtn" onclick="cycleCamRot()">CAM↻0°</button>
         <button class="btn" id="camQBtn" onclick="cycleCamQ()">Q: AUTO</button>
       </div>
       <div class="ctrl-row">
@@ -158,7 +161,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
       <div class="kpi"><div class="k-lbl"><span>BATT A</span><span id="vDIbat">Δ0.0A/s</span></div><div class="k-val" id="vIbat">0.0</div><div class="k-sub">A (レギュ上限 5.0A/本)</div></div>
       <div class="kpi"><div class="k-lbl"><span>MOTOR A</span><span id="vDuty">DUTY 0%</span></div><div class="k-val" id="vImot" style="color:var(--eva)">0.0</div><div class="k-sub">A | MOTOR V <b id="vVmot">0.0</b> V</div></div>
       <div class="kpi"><div class="k-lbl"><span>ESC TEMP</span><span id="vFault">FLT 0</span></div><div class="k-val" id="vTemp">0.0</div><div class="k-sub">℃ | DIR <b id="vDir">--</b></div></div>
-      <div class="kpi"><div class="k-lbl"><span>THROTTLE</span><span id="vCmdA">CMD 0.0A</span></div><div class="k-val" id="vThr">0%</div><div class="k-sub">VESC <b id="vVadc">0.00V</b> | G7 <b id="vG7">0</b></div></div>
+      <div class="kpi"><div class="k-lbl"><span>THROTTLE</span><span id="vCmdA">CMD 0.0A</span></div><div class="k-val" id="vThr">0%</div><div class="k-sub">VESC <b id="vVadc">0.00V</b> | G8 <b id="vG7">0</b></div></div>
     </div>
 
     <div class="grid-3">
@@ -194,7 +197,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
         <h2><span>全センサー・通信詳細</span></h2>
         <table class="kv-table">
           <tr><td>VESC ADC1 / ADC2</td><td id="tVadc">0.00V (0%) / 0.00V</td></tr>
-          <tr><td>AtomS3R G7 ADC</td><td id="tG7">0 (0.00V)</td></tr>
+          <tr><td>AtomS3R G8 ADC</td><td id="tG7">0 (0.00V)</td></tr>
           <tr><td>IMU 加速度 (X/Y/Z)</td><td id="tImu">0.00 / 0.00 / 0.00 G</td></tr>
           <tr><td>GPS 座標 / Fix</td><td id="tGps">NO FIX (sat=0)</td></tr>
           <tr><td>STA / SoftAP</td><td id="tNet">--</td></tr>
@@ -256,7 +259,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
         <div style="background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:10px;font-family:monospace;font-size:11px;">
           <div style="margin-bottom:4px;">VESC ADC1: <b id="cVescAdc" style="color:var(--ok)">0.00V (0%)</b> | ADC2: <b id="cVescAdc2" style="color:var(--warn)">0.00V</b></div>
           <div class="ctrl-row" style="justify-content:space-between;">
-            <span>G7 ADC: <b id="cRawAdc" style="color:var(--accent)">0 (0.00V)</b></span>
+            <span>G8 ADC: <b id="cRawAdc" style="color:var(--accent)">0 (0.00V)</b></span>
             <span class="ctrl-row">
               <button type="button" class="btn" style="padding:4px 8px;" onclick="setAdcMin()">最小セット</button>
               <button type="button" class="btn" style="padding:4px 8px;" onclick="setAdcMax()">最大セット</button>
@@ -264,9 +267,9 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
           </div>
         </div>
         <div class="form-grid">
-          <label class="fld form-full">スロットル制御権限<select id="cThr"><option value="0">Phase1: VESC直結 (監視のみ)</option><option value="1">Phase2: AtomS3R全権限 (GPIO7)</option></select></label>
-          <label class="fld">G7 ADC最小 (0%)<input id="cThrMin" type="number" min="0" max="4095" step="1"></label>
-          <label class="fld">G7 ADC最大 (100%)<input id="cThrMax" type="number" min="0" max="4095" step="1"></label>
+          <label class="fld form-full">スロットル制御権限<select id="cThr"><option value="0">Phase1: VESC直結 (監視のみ)</option><option value="1">Phase2: AtomS3R全権限 (GPIO8)</option></select></label>
+          <label class="fld">G8 ADC最小 (0%)<input id="cThrMin" type="number" min="0" max="4095" step="1"></label>
+          <label class="fld">G8 ADC最大 (100%)<input id="cThrMax" type="number" min="0" max="4095" step="1"></label>
           <label class="fld">スロットル不感帯 [%]<input id="cThrDb" type="number" min="0" max="30" step="1"></label>
           <label class="fld">テスト駆動 [A] (最大8A)<input id="cTestA" type="number" min="0.5" max="8" step="0.5"></label>
           <label class="fld">モーター回転方向 (VESC)<select id="cMotInv"><option value="1">反転 ON (現在の正方向)</option><option value="0">標準 OFF (逆回転)</option></select></label>
@@ -342,7 +345,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
         <pre id="logBox" class="logbox">読込待機中...</pre>
       </div>
       <div class="card">
-        <h2><span>無線OTAファームウェア更新</span><a class="btn" href="/update" target="_blank">専用ページ</a></h2>
+        <h2><span>無線OTAファームウェア更新</span></h2>
         <p style="font-size:12px;color:var(--muted);margin-bottom:8px;">PlatformIOでビルドした <code>firmware.bin</code> を送信します。更新中はカメラとVESC通信を停止し、完了後に自動再起動します。</p>
         <input id="otaFile" type="file" accept=".bin,application/octet-stream" style="width:100%;margin-bottom:8px;padding:8px;background:#0b0f14;border:1px solid var(--border);border-radius:6px;color:var(--text);">
         <button id="btnOtaGo" type="button" class="btn active" onclick="uploadOta()">OTA書き込み開始</button>
@@ -474,6 +477,22 @@ function updateCloudBtn(cm, active){
 }
 
 const camEl = document.getElementById('camImg');
+let camRot = 0;
+try {
+  const sr = parseInt(localStorage.getItem('kv40_cam_rot') || '0', 10);
+  if([0, 90, 180, 270].includes(sr)) camRot = sr;
+} catch(e){}
+function applyCamRot(){
+  if(camEl) camEl.style.transform = camRot ? ('rotate(' + camRot + 'deg)') : '';
+  const b = document.getElementById('camRotBtn');
+  if(b) b.textContent = 'CAM↻' + camRot + '°';
+}
+function cycleCamRot(){
+  camRot = (camRot + 90) % 360;
+  try { localStorage.setItem('kv40_cam_rot', String(camRot)); } catch(e){}
+  applyCamRot();
+}
+applyCamRot();
 function nextSnap(){ if(!camOn || !camFallback) return; camEl.src = '/jpg?t=' + Date.now(); }
 camEl.onload = () => { if(camTimer){ clearTimeout(camTimer); camTimer = null; } if(camOn && camFallback) setTimeout(nextSnap, 80); };
 camEl.onerror = () => { if(!camOn) return; if(!camFallback){ camFallback = true; nextSnap(); } else { setTimeout(nextSnap, 500); } };
@@ -693,7 +712,11 @@ async function loadConfig(){
       : 'STA: 未接続';
     const apLine = 'AP: ' + (c.apSsid || 'KV40-HUD') + ' (' + (c.apIp || '192.168.4.1') + ' / ' + (c.apClients ?? 0) + '台)';
     document.getElementById('cNetInfo').textContent = staLine + ' | ' + apLine;
-    document.getElementById('hdrHost').textContent = location.hostname;
+    const vehName = c.veh || 'KV-40';
+    const macTail = (c.mac || '').replace(/:/g, '').slice(-4);
+    document.getElementById('devTitle').textContent = vehName + ' 開発者モード';
+    document.title = vehName + ' 開発者モード';
+    document.getElementById('hdrHost').textContent = location.hostname + (macTail ? (' [' + macTail + ']') : '');
     loadCachedWifi();
   }catch(e){}
 }

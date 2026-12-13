@@ -12,6 +12,8 @@ static const char HUD_HTML[] PROGMEM = R"rawliteral(
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="icon" type="image/png" href="/icon-rider.png">
+<link rel="apple-touch-icon" href="/icon-rider.png">
 <link rel="manifest" href="/manifest.json">
 <title>KV-40 RIDER HUD</title>
 <style>
@@ -27,10 +29,10 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
 .wrap{display:grid;grid-template-columns:42% 58%;width:100%;height:100%;gap:6px;padding:6px;}
 .left{display:flex;flex-direction:column;gap:6px;min-height:0;}
 .cam-box{position:relative;flex:1;background:#000;border:1px solid var(--border);border-radius:10px;overflow:hidden;display:flex;align-items:center;justify-content:center;}
-.cam-box img{width:100%;height:100%;object-fit:cover;}
-.cam-box img.mirror{transform:scaleX(-1);}
-.cam-tag{position:absolute;top:6px;left:8px;background:rgba(0,0,0,.6);padding:2px 7px;border-radius:5px;font-size:11px;color:var(--accent);font-weight:700;font-family:monospace;}
-.cam-qbtn{position:absolute;top:6px;right:8px;background:rgba(19,26,36,.82);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:2px 8px;font-size:11px;font-weight:700;cursor:pointer;}
+.cam-box img{width:100%;height:100%;object-fit:cover;transition:transform .15s;}
+.cam-tag{position:absolute;top:6px;left:8px;background:rgba(0,0,0,.6);padding:2px 7px;border-radius:5px;font-size:11px;color:var(--accent);font-weight:700;font-family:monospace;z-index:3;}
+.cam-btns{position:absolute;top:6px;right:8px;display:flex;gap:4px;z-index:3;}
+.cam-qbtn{background:rgba(19,26,36,.82);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:2px 8px;font-size:11px;font-weight:700;cursor:pointer;}
 .cam-qbtn:active{opacity:.7;}
 .alert-banner{position:absolute;top:10px;left:50%;transform:translateX(-50%);max-width:90%;background:rgba(239,68,68,.94);color:#fff;padding:6px 14px;border-radius:8px;font-size:13px;font-weight:800;text-align:center;display:none;z-index:60;box-shadow:0 4px 14px rgba(0,0,0,.5);}
 #appRoot.cam-off .wrap{grid-template-columns:1fr;grid-template-rows:1fr auto;}
@@ -98,9 +100,12 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
 <div class="wrap">
   <div class="left">
     <div class="cam-box">
-      <img id="cam" class="mirror" alt="REAR CAM 130°">
+      <img id="cam" alt="REAR CAM 130°">
       <div id="camTag" class="cam-tag">REAR 130°</div>
-      <button id="camQBtn" class="cam-qbtn" onclick="cycleCamQ()">Q: AUTO</button>
+      <div class="cam-btns">
+        <button id="camRotBtn" class="cam-qbtn" onclick="cycleCamRot()" title="カメラ映像を90°回転">↻0°</button>
+        <button id="camQBtn" class="cam-qbtn" onclick="cycleCamQ()">Q: AUTO</button>
+      </div>
     </div>
     <div class="ctrl-bar">
       <button class="btn active" id="btnMode" onclick="cycleMode()">MODE: ECO</button>
@@ -210,15 +215,41 @@ const MODES = ['ECO', 'NORM', 'FULL'];
 const CAM_MODES = ['AUTO', 'HIGH', 'LITE', 'MAN'];
 const ROT_LABELS = ['AUTO', '0°', '90°', '180°', '270°'];
 let ws = null, camOn = true, camFallback = false, camTimer = null, mode = 0, camMode = 0, cloudMode = 0, cut = false, startMs = Date.now(), lowVoltWarn = 42.0, highVoltWarn = 56.5;
-let rotMode = 0, rotLocalOverridden = false;
+let rotMode = 0, rotLocalOverridden = false, camRot = 0;
 try {
   const savedRot = localStorage.getItem('kv40_rot');
   if(savedRot !== null){
     rotMode = Math.max(0, Math.min(4, parseInt(savedRot, 10) || 0));
     rotLocalOverridden = true;
   }
+  const savedCamRot = localStorage.getItem('kv40_cam_rot');
+  if(savedCamRot !== null){
+    camRot = [0, 90, 180, 270].includes(parseInt(savedCamRot, 10)) ? parseInt(savedCamRot, 10) : 0;
+  }
 } catch(e){}
 const camEl = document.getElementById('cam');
+
+function applyCamRot(){
+  if(!camEl) return;
+  const swap = (camRot === 90 || camRot === 270);
+  const box = camEl.parentElement;
+  if(box && swap){
+    const bw = box.clientWidth || 320, bh = box.clientHeight || 240;
+    camEl.style.width = bh + 'px';
+    camEl.style.height = bw + 'px';
+  } else {
+    camEl.style.width = '100%';
+    camEl.style.height = '100%';
+  }
+  camEl.style.transform = 'scaleX(-1) rotate(' + camRot + 'deg)';
+  const b = document.getElementById('camRotBtn');
+  if(b) b.textContent = '↻' + camRot + '°';
+}
+function cycleCamRot(){
+  camRot = (camRot + 90) % 360;
+  try { localStorage.setItem('kv40_cam_rot', String(camRot)); } catch(e){}
+  applyCamRot();
+}
 
 function applyRotation(){
   const root = document.getElementById('appRoot');
@@ -244,9 +275,10 @@ function cycleRot(){
   try { localStorage.setItem('kv40_rot', String(rotMode)); } catch(e){}
   applyRotation();
 }
-window.addEventListener('resize', applyRotation);
-window.addEventListener('orientationchange', () => setTimeout(applyRotation, 120));
+window.addEventListener('resize', () => { applyRotation(); applyCamRot(); });
+window.addEventListener('orientationchange', () => setTimeout(() => { applyRotation(); applyCamRot(); }, 120));
 applyRotation();
+applyCamRot();
 
 function nextSnap(){
   if(!camOn || !camFallback) return;

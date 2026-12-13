@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0b0f14">
 <link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
 <title>KV-40 Pit Monitor</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
@@ -115,9 +116,8 @@ button:disabled{opacity:.45;cursor:not-allowed;}
 <div class="rider-bar">
   <div class="rider-top">
     <div class="rider-links">
-      <span style="color:var(--muted);font-weight:700;">ローカル機体接続:</span>
+      <span style="color:var(--muted);font-weight:700;">機体選択 &amp; ローカル接続:</span>
       <a class="rlink" href="http://192.168.4.1/" target="_blank" rel="noopener">AP共通 ライダーUI (192.168.4.1)</a>
-      <a class="rlink ota" href="http://192.168.4.1/update" target="_blank" rel="noopener">AP OTA</a>
       <a class="rlink" href="http://kv40.local/" target="_blank" rel="noopener">mDNS (kv40.local)</a>
       <button onclick="fetchCloudDevices()" title="オンライン機体一覧を再取得">機体更新</button>
     </div>
@@ -125,13 +125,11 @@ button:disabled{opacity:.45;cursor:not-allowed;}
       <input id="riderLabel" type="text" placeholder="名称(任意)" autocomplete="off">
       <input id="riderIp" type="text" placeholder="192.168.x.x" autocomplete="off">
       <button class="primary" onclick="openRiderIp('/')">開発UI</button>
-      <button onclick="openRiderIp('/rider')">ライダーUI</button>
-      <button onclick="openRiderIp('/update')" style="color:var(--warn);">OTA</button>
       <button onclick="saveCurrentDeviceBookmark()" title="このIPを手動リストへ保存">+保存</button>
     </div>
   </div>
   <div id="deviceList" class="dev-list">
-    <span class="dev-empty">オンライン機体を待機中（Worker接続で自動表示 / 右上「+保存」で手動登録可）</span>
+    <span class="dev-empty">オンライン機体を待機中（カードをクリックで監視対象を切替）</span>
   </div>
 </div>
 

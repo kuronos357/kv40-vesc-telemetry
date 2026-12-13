@@ -20,6 +20,7 @@
 #include "vesc_uart.h"
 #include "hud_html.h"
 #include "dev_html.h"
+#include "icons.h"
 
 // ============================================================================
 // ランタイム設定 (NVS保存・車載制御盤の⚙から現場変更可能)
@@ -288,7 +289,7 @@ struct TelemetryFrame {
     float vescAdcVolt  = 0.0f; // VESC ADC1 実測電位 [V]
     float vescAdc2Volt = 0.0f; // VESC ADC2 実測電位 [V]
     float vescAdcLevel = 0.0f; // VESC ADC1 デコード開度 [0.0..1.0]
-    float mcuAdcVolt   = 0.0f; // AtomS3R G7 実測電位 [V]
+    float mcuAdcVolt   = 0.0f; // AtomS3R G8 実測電位 [V]
     float cmdCurrentA = 0.0f;
     uint8_t driveMode = 0;
     bool softCut = false;
@@ -841,6 +842,7 @@ static inline float r3(float v) { return roundf(v * 1000.0f) / 1000.0f; }
 String buildHudJson(const TelemetryFrame& f) {
     JsonDocument doc;
     doc["ts"]    = f.tsMs;
+    doc["veh"]   = gCfg.veh;
     doc["vok"]   = f.vescOk ? 1 : 0;
     doc["vb"]    = r2(f.vBat);
     doc["ib"]    = r2(f.iBat);
@@ -1215,7 +1217,7 @@ void controlAndTelemetryTask(void* param) {
                 char diagBuf[384];
                 snprintf(
                     diagBuf, sizeof(diagBuf),
-                    "[DIAG] VESC:%s(RX=%d/TX=%d brg=%d) Vbat=%.2fV Ibat=%.2fA Imot=%.2fA Temp=%.1fC Thr=%.0f%%(%.2fV vesc=%.2fV g7=%.2fV/%u) Flt=%u | CAM:%s(pid=0x%04x) | GPS:fix=%d sat=%u rx=%lu | IMU:ax=%.2f ay=%.2f az=%.2f | WiFi:%s(%s) IP=%s AP=%s(%u) RSSI=%d WS=%u UP=%s(%d) PIT=%lu/%lu(http=%d q=%u) HEAP=%u/%u",
+                    "[DIAG] VESC:%s(RX=%d/TX=%d brg=%d) Vbat=%.2fV Ibat=%.2fA Imot=%.2fA Temp=%.1fC Thr=%.0f%%(%.2fV vesc=%.2fV g8=%.2fV/%u) Flt=%u | CAM:%s(pid=0x%04x) | GPS:fix=%d sat=%u rx=%lu | IMU:ax=%.2f ay=%.2f az=%.2f | WiFi:%s(%s) IP=%s AP=%s(%u) RSSI=%d WS=%u UP=%s(%d) PIT=%lu/%lu(http=%d q=%u) HEAP=%u/%u",
                     f.vescOk ? "OK" : "NO", gVescRxPin, gVescTxPin, gVescBridgeActive ? 1 : 0,
                     f.vBat, f.iBat, f.iMot, f.tempFet, f.throttleNorm * 100.0f, f.throttleVolt, f.vescAdcVolt, f.mcuAdcVolt, static_cast<unsigned>(gLatestRawAdc), f.fault,
                     gCamReady ? "OK" : "ERR", gCamPid,
@@ -1706,12 +1708,29 @@ void setup() {
     httpServer.on("/dev", HTTP_GET, []() {
         httpServer.send_P(200, "text/html", DEV_HTML);
     });
+    httpServer.on("/icon-rider.png", HTTP_GET, []() {
+        httpServer.sendHeader("Cache-Control", "public, max-age=86400");
+        httpServer.send_P(200, "image/png", reinterpret_cast<const char*>(ICON_RIDER_PNG), ICON_RIDER_PNG_LEN);
+    });
+    httpServer.on("/icon-dev.png", HTTP_GET, []() {
+        httpServer.sendHeader("Cache-Control", "public, max-age=86400");
+        httpServer.send_P(200, "image/png", reinterpret_cast<const char*>(ICON_DEV_PNG), ICON_DEV_PNG_LEN);
+    });
     httpServer.on("/manifest.json", HTTP_GET, []() {
         httpServer.sendHeader("Access-Control-Allow-Origin", "*");
         httpServer.send(200, "application/manifest+json",
-            "{\"name\":\"KV-40 HUD\",\"short_name\":\"KV-40\",\"start_url\":\"/\","
+            "{\"name\":\"KV-40 RIDER HUD\",\"short_name\":\"KV-40 HUD\",\"start_url\":\"/\","
             "\"display\":\"standalone\",\"orientation\":\"landscape\","
-            "\"background_color\":\"#0b0f14\",\"theme_color\":\"#0b0f14\"}");
+            "\"background_color\":\"#0b0f14\",\"theme_color\":\"#0b0f14\","
+            "\"icons\":[{\"src\":\"/icon-rider.png\",\"sizes\":\"192x192\",\"type\":\"image/png\"}]}");
+    });
+    httpServer.on("/manifest-dev.json", HTTP_GET, []() {
+        httpServer.sendHeader("Access-Control-Allow-Origin", "*");
+        String m = String("{\"name\":\"") + gCfg.veh + " 開発者モード\",\"short_name\":\"" + gCfg.veh + " DEV\","
+                   "\"start_url\":\"/\",\"display\":\"standalone\","
+                   "\"background_color\":\"#0b0f14\",\"theme_color\":\"#0b0f14\","
+                   "\"icons\":[{\"src\":\"/icon-dev.png\",\"sizes\":\"192x192\",\"type\":\"image/png\"}]}";
+        httpServer.send(200, "application/manifest+json", m);
     });
     // Port 80 単一フレームJPEGエンドポイント (:81/stream がブロックされるスマホブラウザ用フォールバック)
     httpServer.on("/jpg", HTTP_GET, []() {

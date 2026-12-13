@@ -17,11 +17,12 @@ if (location.protocol === "https:" && /^http:\/\/(localhost|127\.0\.0\.1)/i.test
 }
 urlInput.value = savedWorkerUrl;
 
-// --- ローカル機体接続 (Worker自動検出 + localStorage手動保存リスト) ---
+// --- 機体スイッチャー & ローカル接続 (カードクリックで監視対象を切替 + 開発UIへ遷移) ---
 const riderIpInput = document.getElementById("riderIp");
 const riderLabelInput = document.getElementById("riderLabel");
 let cloudDevices = [];
 let savedDevices = [];
+let selectedVehicle = localStorage.getItem("kv40_selected_vehicle") || ""; // "" = 全機体
 try {
   const raw = JSON.parse(localStorage.getItem("kv40_saved_devices") || "[]");
   if (Array.isArray(raw)) savedDevices = raw.filter((d) => d && d.host);
@@ -42,7 +43,7 @@ function openRiderIp(path = "/") {
   if (!riderIpInput) return;
   const host = normalizeHost(riderIpInput.value);
   if (!host) {
-    alert("マイコンのLAN IPアドレス（例: 192.168.10.153）を入力または下のリストから選択してください");
+    alert("マイコンのLAN IPアドレス（例: 192.168.10.145）を入力または下のカードから選択してください");
     riderIpInput.focus();
     return;
   }
@@ -71,13 +72,16 @@ function removeSavedDevice(host, ev) {
   localStorage.setItem("kv40_saved_devices", JSON.stringify(savedDevices));
   renderDeviceList();
 }
-function selectLocalDevice(host, label) {
-  if (riderIpInput) {
+function selectMonitorVehicle(vehicle, host) {
+  selectedVehicle = vehicle || "";
+  localStorage.setItem("kv40_selected_vehicle", selectedVehicle);
+  if (host && riderIpInput) {
     riderIpInput.value = host;
     localStorage.setItem("kv40_rider_ip", host);
   }
-  if (riderLabelInput && label) riderLabelInput.value = label;
+  if (riderLabelInput && vehicle) riderLabelInput.value = vehicle;
   renderDeviceList();
+  if (typeof rebuildViewForVehicle === "function") rebuildViewForVehicle();
 }
 function escHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -85,17 +89,27 @@ function escHtml(s) {
 function renderDeviceList() {
   const box = document.getElementById("deviceList");
   if (!box) return;
-  const curHost = normalizeHost(riderIpInput?.value || "");
   const parts = [];
+
+  // 全機体監視チップ
+  parts.push(`
+    <div class="dev-card${selectedVehicle === "" ? " selected" : ""}" onclick="selectMonitorVehicle('','')">
+      <div class="dev-meta">
+        <div class="dev-head">全機体モニタ</div>
+        <div class="dev-sub">受信データをまとめて表示</div>
+      </div>
+    </div>
+  `);
 
   for (const d of cloudDevices) {
     const host = normalizeHost(d.ip);
     if (!host) continue;
+    const veh = String(d.vehicle || "KV40-01");
     const macTail = String(d.mac || "").replace(/:/g, "").slice(-4) || "----";
     const ageSec = typeof d.age_sec === "number" ? d.age_sec : Math.max(0, Math.round((Date.now() - Number(d.last_seen_ms || 0)) / 1000));
     const online = d.online !== false && ageSec <= 150;
     const dotCls = online ? "ok" : "warn";
-    const selCls = curHost === host ? " selected" : "";
+    const selCls = selectedVehicle === veh ? " selected" : "";
     const ageStr = ageSec < 60 ? `${ageSec}s前` : `${Math.floor(ageSec / 60)}m前`;
     const chks = [
       `<span class="chk ${d.vesc ? "ok" : "warn"}">VESC:${d.vesc ? "OK" : "NO"}</span>`,
@@ -105,16 +119,14 @@ function renderDeviceList() {
       d.heap ? `<span class="chk">HEAP:${d.heap}K</span>` : "",
     ].join("");
     parts.push(`
-      <div class="dev-card${selCls}" onclick="selectLocalDevice('${escHtml(host)}','${escHtml(d.vehicle || "")}')">
+      <div class="dev-card${selCls}" onclick="selectMonitorVehicle('${escHtml(veh)}','${escHtml(host)}')" title="クリックでピット監視対象を ${escHtml(veh)} に切替">
         <div class="dev-meta">
-          <div class="dev-head"><i class="dot ${dotCls}"></i>${escHtml(d.vehicle || "KV40")} [${escHtml(macTail)}] · ${escHtml(host)}</div>
+          <div class="dev-head"><i class="dot ${dotCls}"></i>${escHtml(veh)} [${escHtml(macTail)}] · ${escHtml(host)}</div>
           <div class="dev-sub">LAN:${escHtml(d.ssid || "--")} (${d.rssi ?? 0}dBm) | AP:${escHtml(d.ap_ssid || "--")} | ${ageStr}</div>
           <div class="dev-chk">${chks}</div>
         </div>
         <div class="dev-acts" onclick="event.stopPropagation()">
           <a href="http://${escHtml(host)}/" target="_blank" rel="noopener">開発UI</a>
-          <a class="rider" href="http://${escHtml(host)}/rider" target="_blank" rel="noopener">ライダー</a>
-          <a class="ota" href="http://${escHtml(host)}/update" target="_blank" rel="noopener">OTA</a>
         </div>
       </div>
     `);
@@ -123,26 +135,23 @@ function renderDeviceList() {
   for (const s of savedDevices) {
     const host = normalizeHost(s.host);
     if (!host) continue;
-    const selCls = curHost === host ? " selected" : "";
+    const lbl = String(s.label || host);
+    const selCls = selectedVehicle === lbl ? " selected" : "";
     parts.push(`
-      <div class="dev-card${selCls}" onclick="selectLocalDevice('${escHtml(host)}','${escHtml(s.label || "")}')">
+      <div class="dev-card${selCls}" onclick="selectMonitorVehicle('${escHtml(lbl)}','${escHtml(host)}')">
         <div class="dev-meta">
-          <div class="dev-head">★ ${escHtml(s.label || host)}</div>
+          <div class="dev-head">★ ${escHtml(lbl)}</div>
           <div class="dev-sub">${escHtml(host)} (手動保存)</div>
         </div>
         <div class="dev-acts" onclick="event.stopPropagation()">
           <a href="http://${escHtml(host)}/" target="_blank" rel="noopener">開発UI</a>
-          <a class="rider" href="http://${escHtml(host)}/rider" target="_blank" rel="noopener">ライダー</a>
-          <a class="ota" href="http://${escHtml(host)}/update" target="_blank" rel="noopener">OTA</a>
           <button class="del" onclick="removeSavedDevice('${escHtml(host)}', event)" title="削除">×</button>
         </div>
       </div>
     `);
   }
 
-  box.innerHTML = parts.length
-    ? parts.join("")
-    : `<span class="dev-empty">オンライン機体なし（マイコンがLAN接続すると自動で表示されます / 右上「+保存」で手動登録可）</span>`;
+  box.innerHTML = parts.join("");
 }
 async function fetchCloudDevices() {
   const base = urlInput.value.trim().replace(/\/+$/, "");
@@ -785,6 +794,42 @@ const chart = new Chart(document.getElementById("chart"), {
   },
 });
 
+function matchesSelectedVehicle(f) {
+  if (!selectedVehicle) return true;
+  return String(f.vehicle || "KV40-01") === selectedVehicle;
+}
+
+function rebuildViewForVehicle() {
+  const filtered = allFrames.filter(matchesSelectedVehicle);
+  const recent = filtered.slice(-MAX_POINTS);
+  chart.data.labels = [];
+  for (const ds of chart.data.datasets) ds.data = [];
+  const latlngs = [];
+  for (const f of recent) {
+    chart.data.labels.push(new Date(f.rx_ms || Date.now()).toTimeString().slice(0, 8));
+    chart.data.datasets[0].data.push(f.spd);
+    chart.data.datasets[1].data.push(f.ib);
+    chart.data.datasets[2].data.push(f.im);
+    chart.data.datasets[3].data.push(f.pwr);
+    if (f.lat && f.lon && Math.abs(f.lat) > 0.1) latlngs.push([f.lat, f.lon]);
+  }
+  chart.update("none");
+  trackLine.setLatLngs(latlngs);
+  if (latlngs.length > 0) {
+    const lastLl = latlngs[latlngs.length - 1];
+    vehMarker.setLatLng(lastLl);
+    if (document.getElementById("chkFollow").checked) map.panTo(lastLl, { animate: false });
+  }
+  if (filtered.length > 0) {
+    updateCards(filtered[filtered.length - 1], false, "history");
+  } else {
+    document.getElementById("vehName").textContent = selectedVehicle
+      ? `${selectedVehicle} 監視中 (走行データ待機中)`
+      : "全機体モニタ (待機中)";
+    document.getElementById("cCount").textContent = "0 samples";
+  }
+}
+
 function ingestFrames(frames, persist = true, skipReason = "") {
   if (!frames || frames.length === 0) return;
   let hasNewRun = false;
@@ -801,8 +846,11 @@ function ingestFrames(frames, persist = true, skipReason = "") {
   } else if (hasNewRun) {
     refreshRuns();
   }
+  let lastMatched = null;
   for (const f of frames) {
     allFrames.push(f);
+    if (!matchesSelectedVehicle(f)) continue;
+    lastMatched = f;
     const tLabel = new Date(f.rx_ms || Date.now()).toTimeString().slice(0, 8);
     chart.data.labels.push(tLabel);
     chart.data.datasets[0].data.push(f.spd);
@@ -822,8 +870,10 @@ function ingestFrames(frames, persist = true, skipReason = "") {
       }
     }
   }
-  chart.update("none");
-  updateCards(frames[frames.length - 1], persist, skipReason);
+  if (lastMatched) {
+    chart.update("none");
+    updateCards(lastMatched, persist, skipReason);
+  }
 }
 
 function updateCards(f, persisted = true, skipReason = "") {
