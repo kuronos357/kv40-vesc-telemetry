@@ -161,7 +161,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
       <div class="kpi"><div class="k-lbl"><span>BATT A</span><span id="vDIbat">Δ0.0A/s</span></div><div class="k-val" id="vIbat">0.0</div><div class="k-sub">A (レギュ上限 5.0A/本)</div></div>
       <div class="kpi"><div class="k-lbl"><span>MOTOR A</span><span id="vDuty">DUTY 0%</span></div><div class="k-val" id="vImot" style="color:var(--eva)">0.0</div><div class="k-sub">A | MOTOR V <b id="vVmot">0.0</b> V</div></div>
       <div class="kpi"><div class="k-lbl"><span>ESC TEMP</span><span id="vFault">FLT 0</span></div><div class="k-val" id="vTemp">0.0</div><div class="k-sub">℃ | DIR <b id="vDir">--</b></div></div>
-      <div class="kpi"><div class="k-lbl"><span>THROTTLE</span><span id="vCmdA">CMD 0.0A</span></div><div class="k-val" id="vThr">0%</div><div class="k-sub">VESC <b id="vVadc">0.00V</b> | G8 <b id="vG7">0</b></div></div>
+      <div class="kpi"><div class="k-lbl"><span>THROTTLE</span><span id="vCmdA">CMD 0.0A</span></div><div class="k-val" id="vThr">0%</div><div class="k-sub">VESC <b id="vVadc">0.00V</b> | G8 <b id="vG8">0</b></div></div>
     </div>
 
     <div class="grid-3">
@@ -197,7 +197,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
         <h2><span>全センサー・通信詳細</span></h2>
         <table class="kv-table">
           <tr><td>VESC ADC1 / ADC2</td><td id="tVadc">0.00V (0%) / 0.00V</td></tr>
-          <tr><td>AtomS3R G8 ADC</td><td id="tG7">0 (0.00V)</td></tr>
+          <tr><td>AtomS3R G8 ADC</td><td id="tG8">0 (0.00V)</td></tr>
           <tr><td>IMU 加速度 (X/Y/Z)</td><td id="tImu">0.00 / 0.00 / 0.00 G</td></tr>
           <tr><td>GPS 座標 / Fix</td><td id="tGps">NO FIX (sat=0)</td></tr>
           <tr><td>STA / SoftAP</td><td id="tNet">--</td></tr>
@@ -951,7 +951,7 @@ function connectWs(){
     document.getElementById('vThr').textContent = thrPct + '%';
     document.getElementById('vCmdA').textContent = 'CMD ' + (d.cmda || 0).toFixed(1) + 'A';
     document.getElementById('vVadc').textContent = (d.vadv || 0).toFixed(2) + 'V';
-    document.getElementById('vG7').textContent = d.adc ?? 0;
+    document.getElementById('vG8').textContent = d.adc ?? 0;
     const cmdA = d.cmda || 0;
     const softTag = softThrVal > 0 ? ('FWD +' + softThrVal + '%') : (softThrVal < 0 ? ('REV ' + softThrVal + '%') : 'SOFT 0%');
     document.getElementById('softThrLbl').textContent = softTag + ' (' + (cmdA > 0 ? '+' : '') + cmdA.toFixed(1) + 'A)';
@@ -959,7 +959,7 @@ function connectWs(){
     if(d.adc !== undefined){
       lastRawAdc = d.adc;
       document.getElementById('cRawAdc').textContent = d.adc + ' (' + (d.madv || 0).toFixed(2) + 'V)';
-      document.getElementById('tG7').textContent = d.adc + ' (' + (d.madv || 0).toFixed(2) + 'V)';
+      document.getElementById('tG8').textContent = d.adc + ' (' + (d.madv || 0).toFixed(2) + 'V)';
     }
     const vadcStr = (d.vadv || 0).toFixed(2) + 'V (' + Math.round((d.vadl || 0) * 100) + '%)';
     document.getElementById('cVescAdc').textContent = vadcStr;
