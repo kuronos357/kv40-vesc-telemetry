@@ -49,6 +49,29 @@ function calcSystemEfficiency(f, rpack = rpackOhm) {
   return { sysEff: null, emEff: null, pMech };
 }
 
+// URLフラグメント (#worker=...&key=...) を自動取込してローカル保存し、URL欄から即消去
+// (認証キーはサーバーログやRefererへ送られないよう # を優先しつつ、手入力の ? にも対応)
+(function bootstrapFromUrlParams() {
+  const hashRaw = location.hash ? location.hash.replace(/^#/, "") : "";
+  const queryRaw = location.search ? location.search.replace(/^\?/, "") : "";
+  const hp = new URLSearchParams(hashRaw);
+  const qp = new URLSearchParams(queryRaw);
+  const w = (hp.get("worker") || qp.get("worker") || "").trim().replace(/\/+$/, "");
+  const k = (hp.get("key") || qp.get("key") || "").trim();
+  let consumed = false;
+  if (w && /^https?:\/\//i.test(w)) {
+    localStorage.setItem("kv40_worker_url", w);
+    consumed = true;
+  }
+  if (k) {
+    localStorage.setItem("kv40_ingest_key", k);
+    consumed = true;
+  }
+  if (consumed && history.replaceState) {
+    history.replaceState(null, "", location.pathname);
+  }
+})();
+
 const DEFAULT_WORKER_URL = "";
 const urlInput = document.getElementById("workerUrl");
 let savedWorkerUrl = localStorage.getItem("kv40_worker_url") || DEFAULT_WORKER_URL;
@@ -202,27 +225,71 @@ function renderDeviceList() {
 }
 
 let cachedReleases = [];
-function syncOtaTargetSelect() {
-  const sel = document.getElementById("otaTargetMac");
-  if (!sel) return;
-  const prev = sel.value;
-  sel.innerHTML = `<option value="">対象機体を選択</option>`;
-  let matchedByVeh = "";
-  for (const d of cloudDevices) {
-    if (!d.mac) continue;
-    const tail = String(d.mac).replace(/:/g, "").slice(-4);
-    const opt = document.createElement("option");
-    opt.value = d.mac;
-    const fwStr = d.fw ? ` ${d.fw}` : "";
-    opt.textContent = `${d.vehicle || "KV40"} [${tail}]${fwStr} (${d.online ? "ONLINE" : "OFFLINE"})`;
-    sel.appendChild(opt);
-    if (selectedVehicle && d.vehicle === selectedVehicle) matchedByVeh = d.mac;
-  }
-  if (matchedByVeh) sel.value = matchedByVeh;
-  else if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
-  else if (cloudDevices.length === 1 && cloudDevices[0].mac) sel.value = cloudDevices[0].mac;
 
-  const active = cloudDevices.find((d) => d.mac === sel.value);
+function resolveOtaTargetDevice() {
+  if (!Array.isArray(cloudDevices) || cloudDevices.length === 0) return null;
+  if (selectedVehicle) {
+    const byVeh = cloudDevices.find((d) => d.vehicle === selectedVehicle && d.mac);
+    if (byVeh) return byVeh;
+  }
+  const onlineDevs = cloudDevices.filter((d) => d.online && d.mac);
+  if (onlineDevs.length === 1) return onlineDevs[0];
+  if (cloudDevices.length === 1 && cloudDevices[0].mac) return cloudDevices[0];
+  return null;
+}
+
+function toggleOtaAdvanced() {
+  const el = document.getElementById("otaAdvanced");
+  const btn = document.getElementById("btnOtaAdv");
+  if (!el) return;
+  const open = el.style.display === "none";
+  el.style.display = open ? "flex" : "none";
+  if (btn) btn.textContent = open ? "詳細 ▴" : "詳細 ▾";
+}
+
+async function copyShareLink() {
+  const base = urlInput.value.trim().replace(/\/+$/, "");
+  if (!base) {
+    alert("先に Worker URL を入力してください");
+    return;
+  }
+  let key = localStorage.getItem("kv40_ingest_key") || "";
+  if (!key) {
+    const entered = prompt("チーム共有リンクに埋め込む認証キー (X-KV40-Key) を入力してください:\n※空欄のままOKすると Worker URL のみ埋め込みます");
+    if (entered === null) return;
+    key = entered.trim();
+    if (key) localStorage.setItem("kv40_ingest_key", key);
+  }
+  const params = new URLSearchParams();
+  params.set("worker", base);
+  if (key) params.set("key", key);
+  const shareUrl = `${location.origin}${location.pathname}#${params.toString()}`;
+  try {
+    await navigator.clipboard.writeText(shareUrl);
+    setOtaStatus("チーム専用リンク（#worker & #key）をコピーしました。ブックマークやQRで共有できます", "var(--ok)");
+  } catch {
+    prompt("以下のチーム専用リンクをコピーしてください:", shareUrl);
+  }
+}
+
+function syncOtaTargetSelect() {
+  const badge = document.getElementById("otaSelectedBadge");
+  const active = resolveOtaTargetDevice();
+  if (badge) {
+    if (active) {
+      const tail = String(active.mac).replace(/:/g, "").slice(-4);
+      const fwStr = active.fw || "<=v1.6.0";
+      badge.textContent = `${active.vehicle || "KV40"} [${tail}] · ${fwStr} (${active.online ? "ONLINE" : "OFFLINE"})`;
+      badge.style.color = active.online ? "var(--ok)" : "var(--warn)";
+    } else if (cloudDevices.length > 1) {
+      badge.textContent = "上のカードで機体を選択";
+      badge.style.color = "var(--warn)";
+    } else {
+      badge.textContent = "機体待機中";
+      badge.style.color = "var(--muted)";
+    }
+  }
+
   const stEl = document.getElementById("otaRemoteStatus");
   if (stEl && active && active.ota) {
     stEl.textContent = `[${active.vehicle}] ${active.ota.version || ""} ${active.ota.status}: ${active.ota.msg || ""}`;
@@ -312,20 +379,13 @@ function compareSemver(a, b) {
 async function checkAndPromptFirmwareUpdate() {
   const base = urlInput.value.trim().replace(/\/+$/, "");
   if (!base) { alert("Worker URL を設定してください"); return; }
-  const selMac = document.getElementById("otaTargetMac");
-  let mac = selMac?.value || "";
-  if (!mac) {
-    const onlineDevs = cloudDevices.filter((d) => d.online && d.mac);
-    if (onlineDevs.length === 1) {
-      mac = onlineDevs[0].mac;
-      if (selMac) selMac.value = mac;
-    } else {
-      alert("更新を確認する対象機体を選択してください");
-      return;
-    }
+  const dev = resolveOtaTargetDevice();
+  if (!dev || !dev.mac) {
+    alert("上のカードから更新対象の機体を選択してください");
+    return;
   }
-  const dev = cloudDevices.find((d) => d.mac === mac);
-  const label = dev ? `${dev.vehicle} [${mac.replace(/:/g, "").slice(-4)}]` : mac;
+  const mac = dev.mac;
+  const label = `${dev.vehicle || "KV40"} [${mac.replace(/:/g, "").slice(-4)}]`;
   setOtaStatus(`${label}: GitHub Releases の最新を確認中...`, "var(--warn)");
 
   const rels = await fetchGithubReleases(true);
@@ -400,13 +460,13 @@ async function postWorkerAuthed(path, payload) {
 
 async function uploadDirectRemoteOta() {
   const base = urlInput.value.trim().replace(/\/+$/, "");
-  const mac = document.getElementById("otaTargetMac")?.value || "";
+  const dev = resolveOtaTargetDevice();
+  const mac = dev?.mac || "";
   const fileInp = document.getElementById("otaBinFile");
   const file = fileInp?.files?.[0];
   if (!base) { alert("Worker URL を設定してください"); return; }
-  if (!mac) { alert("送信先の機体を選択してください"); return; }
+  if (!mac) { alert("上のカードから送信先の機体を選択してください"); return; }
   if (!file) { alert("アップロードする firmware.bin を選択してください"); fileInp?.focus(); return; }
-  const dev = cloudDevices.find((d) => d.mac === mac);
   const label = dev ? `${dev.vehicle} [${mac.replace(/:/g, "").slice(-4)}]` : mac;
   const kb = Math.round(file.size / 1024);
   if (!confirm(`${label} へ ${file.name} (${kb} KB) を直接アップロードして遠隔OTAを実行しますか？\n※マイコンの書込完了までこの画面を開いたままにしてください。`)) return;
@@ -453,13 +513,13 @@ async function uploadDirectRemoteOta() {
 }
 
 async function sendRemoteOta() {
-  const mac = document.getElementById("otaTargetMac")?.value || "";
+  const dev = resolveOtaTargetDevice();
+  const mac = dev?.mac || "";
   const url = (document.getElementById("otaBinUrl")?.value || "").trim();
-  if (!mac) { alert("送信先の機体を選択してください"); return; }
+  if (!mac) { alert("上のカードから送信先の機体を選択してください"); return; }
   if (!url) { alert("GitHub Release を選択するか、GitHub の firmware.bin URL を入力してください"); return; }
   const sel = document.getElementById("otaReleaseSelect");
   const ver = sel?.selectedOptions?.[0]?.dataset?.ver || "custom";
-  const dev = cloudDevices.find((d) => d.mac === mac);
   const label = dev ? `${dev.vehicle} [${mac.replace(/:/g, "").slice(-4)}]` : mac;
   if (!confirm(`${label} へインターネット経由で遠隔OTA（${ver}）を送信しますか？\n※停車中のみ自動実行され、失敗時は旧ファームへ自動ロールバックされます。`)) return;
   try {
@@ -473,8 +533,9 @@ async function sendRemoteOta() {
 }
 
 async function cancelRemoteOta() {
-  const mac = document.getElementById("otaTargetMac")?.value || "";
-  if (!mac) return;
+  const dev = resolveOtaTargetDevice();
+  const mac = dev?.mac || "";
+  if (!mac) { alert("上のカードから対象機体を選択してください"); return; }
   try {
     await postWorkerAuthed("/api/ota_cmd", { mac, cancel: true });
     setOtaStatus("遠隔OTA指令を取り消しました");

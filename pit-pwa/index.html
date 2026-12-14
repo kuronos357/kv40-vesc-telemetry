@@ -107,6 +107,7 @@ button:disabled{opacity:.45;cursor:not-allowed;}
   <div class="conn">
     <input id="workerUrl" placeholder="https://kv40-telemetry-worker.xxx.workers.dev">
     <button class="primary" onclick="connectWorker()">接続</button>
+    <button onclick="copyShareLink()" title="Worker URLと認証キーを埋め込んだチーム専用リンク(#worker=...&key=...)をコピー">共有リンク</button>
     <button onclick="toggleDemo()" id="btnDemo">デモ再生</button>
     <select id="runSelect" style="background:#0b0f14;border:1px solid var(--border);color:var(--text);padding:6px 8px;border-radius:6px;font-size:12px;">
       <option value="">全セッション</option>
@@ -146,11 +147,13 @@ button:disabled{opacity:.45;cursor:not-allowed;}
 
 <div class="ota-bar">
   <div class="ota-ctrl">
-    <span style="color:var(--warn);font-weight:700;">遠隔OTA (ネット経由):</span>
-    <select id="otaTargetMac" title="送信先のオンライン機体">
-      <option value="">対象機体を選択</option>
-    </select>
-    <button class="primary" onclick="checkAndPromptFirmwareUpdate()" title="GitHub Releases の最新を確認し、更新があれば確認ポップアップ後にOTA実行">更新を確認</button>
+    <span style="color:var(--warn);font-weight:700;">遠隔OTA:</span>
+    <span id="otaSelectedBadge" style="font-size:12px;font-family:monospace;padding:3px 8px;border-radius:6px;background:#0b0f14;border:1px solid var(--border);color:var(--text);">上のカードで機体を選択</span>
+    <button class="primary" onclick="checkAndPromptFirmwareUpdate()" title="選択中機体のバージョンとGitHub最新を照合し、確認ポップアップ後にOTA実行">更新を確認</button>
+    <button class="danger" onclick="cancelRemoteOta()">取消</button>
+    <button onclick="toggleOtaAdvanced()" id="btnOtaAdv" title="バージョン指定送信や手元.bin直送信を表示">詳細 ▾</button>
+  </div>
+  <div id="otaAdvanced" class="ota-ctrl" style="display:none;margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);">
     <select id="otaReleaseSelect" onchange="onSelectOtaRelease(this.value)" title="GitHub Releases の firmware.bin">
       <option value="">Release選択</option>
     </select>
@@ -158,9 +161,8 @@ button:disabled{opacity:.45;cursor:not-allowed;}
     <button onclick="sendRemoteOta()">URL送信</button>
     <input id="otaBinFile" type="file" accept=".bin,application/octet-stream" title="手元の firmware.bin を直接選択">
     <button onclick="uploadDirectRemoteOta()">ファイル直送信</button>
-    <button class="danger" onclick="cancelRemoteOta()">取消</button>
   </div>
-  <span id="otaRemoteStatus" class="ota-st">「更新を確認」で GitHub 最新版を照合し、確認ポップアップ後に遠隔OTAを実行します</span>
+  <span id="otaRemoteStatus" class="ota-st">上のカードで機体を選択し、「更新を確認」→ OK の 2 タップで遠隔OTAを実行します</span>
 </div>
 
 <div class="drive-bar">
