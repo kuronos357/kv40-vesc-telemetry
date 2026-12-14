@@ -34,6 +34,7 @@ struct RuntimeConfig {
     float  wheelM    = WHEEL_CIRCUMFERENCE_M;
     float  polePairs = MOTOR_POLE_PAIRS;
     float  capWh     = BATTERY_CAPACITY_WH;
+    float  rpackOhm  = BATTERY_RPACK_OHM;
     bool   demoMode   = (DEMO_MODE == 1);
     bool   thrMcu     = (THROTTLE_MODE == 1);
     bool     camVflip   = true;
@@ -188,6 +189,7 @@ void loadConfig() {
     gCfg.wheelM     = gPrefs.getFloat("wheel", WHEEL_CIRCUMFERENCE_M);
     gCfg.polePairs  = gPrefs.getFloat("pole", MOTOR_POLE_PAIRS);
     gCfg.capWh      = gPrefs.getFloat("cap", BATTERY_CAPACITY_WH);
+    gCfg.rpackOhm   = constrain(gPrefs.getFloat("rpack", BATTERY_RPACK_OHM), 0.05f, 10.0f);
     gCfg.demoMode   = gPrefs.getBool("demo", DEMO_MODE == 1);
     gCfg.thrMcu     = gPrefs.getBool("thr", THROTTLE_MODE == 1);
     gCfg.camVflip   = gPrefs.getBool("cvf", true);
@@ -229,6 +231,7 @@ void saveConfig(const RuntimeConfig& c) {
     gPrefs.putFloat("wheel", c.wheelM);
     gPrefs.putFloat("pole", c.polePairs);
     gPrefs.putFloat("cap", c.capWh);
+    gPrefs.putFloat("rpack", constrain(c.rpackOhm, 0.05f, 10.0f));
     gPrefs.putBool("demo", c.demoMode);
     gPrefs.putBool("thr", c.thrMcu);
     gPrefs.putBool("cvf", c.camVflip);
@@ -276,6 +279,9 @@ struct TelemetryFrame {
     float iMot = 0.0f;
     float duty = 0.0f;
     float powerW = 0.0f;
+    float pMechW = 0.0f;
+    float emEffPct = -1.0f;  // ESC+モーター効率 [%] (低負荷時は -1)
+    float sysEffPct = -1.0f; // 電池発熱込みシステム効率 [%] (低負荷時は -1)
     float dPowerDt = 0.0f;
     float dIBatDt = 0.0f;
     float wh = 0.0f;
@@ -443,6 +449,37 @@ static bool gOtaConfirmed = false;
 static String gWebLog;
 static String gLastDiagLine;
 
+struct AppEventEntry {
+    uint32_t tsMs = 0;
+    uint8_t  level = 0; // 0:INFO, 1:WARN, 2:ERR
+    char     code[24] = {0};
+    char     detail[120] = {0};
+};
+static constexpr size_t APP_EVENT_CAP = 50;
+static AppEventEntry gAppEvents[APP_EVENT_CAP];
+static size_t gAppEventHead = 0;
+static size_t gAppEventCount = 0;
+
+static const char* vescFaultName(uint8_t code) {
+    switch (code) {
+        case 0:  return "NONE";
+        case 1:  return "OVER_VOLTAGE";
+        case 2:  return "UNDER_VOLTAGE";
+        case 3:  return "DRV";
+        case 4:  return "ABS_OVER_CURRENT";
+        case 5:  return "OVER_TEMP_FET";
+        case 6:  return "OVER_TEMP_MOTOR";
+        case 7:  return "GATE_DRV_OV";
+        case 8:  return "GATE_DRV_UV";
+        case 9:  return "MCU_UV";
+        case 10: return "WATCHDOG_RST";
+        case 16: return "HIGH_OFFSET_CS1";
+        case 17: return "HIGH_OFFSET_CS2";
+        case 18: return "HIGH_OFFSET_CS3";
+        default: return "UNKNOWN";
+    }
+}
+
 static void appendWebLog(const String& line) {
     if (!gLogMutex) return;
     xSemaphoreTake(gLogMutex, portMAX_DELAY);
@@ -452,6 +489,26 @@ static void appendWebLog(const String& line) {
         gWebLog.remove(0, gWebLog.length() - 2560);
     }
     xSemaphoreGive(gLogMutex);
+}
+
+static void recordAppEvent(uint8_t level, const char* code, const String& detail, bool mirrorToWebLog = false) {
+    if (!gLogMutex) return;
+    uint32_t nowMs = millis();
+    xSemaphoreTake(gLogMutex, portMAX_DELAY);
+    AppEventEntry& e = gAppEvents[gAppEventHead];
+    e.tsMs = nowMs;
+    e.level = level;
+    strncpy(e.code, code ? code : "EVENT", sizeof(e.code) - 1);
+    e.code[sizeof(e.code) - 1] = '\0';
+    strncpy(e.detail, detail.c_str(), sizeof(e.detail) - 1);
+    e.detail[sizeof(e.detail) - 1] = '\0';
+    gAppEventHead = (gAppEventHead + 1) % APP_EVENT_CAP;
+    if (gAppEventCount < APP_EVENT_CAP) gAppEventCount++;
+    xSemaphoreGive(gLogMutex);
+    if (mirrorToWebLog) {
+        const char* lv = (level >= 2) ? "ERR" : (level == 1 ? "WARN" : "INFO");
+        appendWebLog(String("[") + lv + ":" + String(code) + "] " + detail);
+    }
 }
 
 static const char OTA_HTML[] PROGMEM = R"rawliteral(
@@ -865,6 +922,10 @@ String buildHudJson(const TelemetryFrame& f) {
     doc["im"]    = r2(f.iMot);
     doc["duty"]  = r3(f.duty);
     doc["pwr"]   = r1(f.powerW);
+    doc["pmech"] = r1(f.pMechW);
+    doc["eta"]   = (f.sysEffPct >= 0.0f) ? r1(f.sysEffPct) : -1.0f;
+    doc["eeta"]  = (f.emEffPct >= 0.0f) ? r1(f.emEffPct) : -1.0f;
+    doc["rpack"] = r2(gCfg.rpackOhm);
     doc["dpwr"]  = r1(f.dPowerDt);
     doc["dib"]   = r2(f.dIBatDt);
     doc["wh"]    = r3(f.wh);
@@ -1184,11 +1245,93 @@ void controlAndTelemetryTask(void* param) {
             prevIBat   = f.iBat;
             f.socPct   = constrain((1.0f - f.wh / max(1.0f, gCfg.capWh)) * 100.0f, 0.0f, 100.0f);
 
+            // システム効率 η_sys (電池内部発熱込み) および ESC+モーター効率の算出
+            {
+                const float wheelM = max(0.2f, gCfg.wheelM);
+                const float omega = (2.0f * 3.14159265f) * (f.speedKmh / 3.6f) / wheelM;
+                const float vRef = omega * (MOTOR_IRON_REF_WHEEL_M / (2.0f * 3.14159265f));
+                const float pEm = MOTOR_KT_NM_PER_A * fabsf(f.iMot) * omega;
+                const float pIron = MOTOR_IRON_C1 * vRef + MOTOR_IRON_C2 * vRef * vRef;
+                f.pMechW = max(0.0f, pEm - pIron);
+                if (f.iBat >= 1.5f && fabsf(f.iMot) > 0.2f && f.vBat >= 5.0f && vRef >= 0.3f) {
+                    const float pEsc = f.vBat * f.iBat;
+                    const float pChem = (f.vBat + f.iBat * gCfg.rpackOhm) * f.iBat;
+                    f.emEffPct = (pEsc > 1.0f) ? constrain(100.0f * f.pMechW / pEsc, 0.0f, 99.9f) : -1.0f;
+                    f.sysEffPct = (pChem > 1.0f) ? constrain(100.0f * f.pMechW / pChem, 0.0f, 99.9f) : -1.0f;
+                } else {
+                    f.emEffPct = -1.0f;
+                    f.sysEffPct = -1.0f;
+                }
+            }
+
             readImuAccel(f.ax, f.ay, f.az);
 
             xSemaphoreTake(gStateMutex, portMAX_DELAY);
             gLatest = f;
             xSemaphoreGive(gStateMutex);
+
+            // アプリ・エラー履歴の自動記録 (状態変化のエッジのみ記録し連打を防止)
+            static bool evInit = false;
+            static bool prevVescOk = false;
+            static uint8_t prevFault = 0;
+            static bool prevOverV = false;
+            static bool prevLowV = false;
+            static bool prevOverT = false;
+            static bool prevCut = false;
+            bool curOverV = f.vescOk && (f.vBat > gCfg.highVoltWarn);
+            bool curLowV  = f.vescOk && (f.vBat > 5.0f && f.vBat < gCfg.lowVoltWarn);
+            bool curOverT = f.vescOk && (f.tempFet > 70.0f);
+            auto snapCtx = [&]() -> String {
+                char b[96];
+                snprintf(b, sizeof(b), "Vb=%.2fV Ib=%.1fA Im=%.1fA T=%.1fC Spd=%.1fkm/h",
+                         f.vBat, f.iBat, f.iMot, f.tempFet, f.speedKmh);
+                return String(b);
+            };
+            if (!evInit) {
+                evInit = true;
+                prevVescOk = f.vescOk;
+                prevFault  = f.fault;
+                prevOverV  = curOverV;
+                prevLowV   = curLowV;
+                prevOverT  = curOverT;
+                prevCut    = f.softCut;
+            } else {
+                if (f.vescOk != prevVescOk) {
+                    recordAppEvent(f.vescOk ? 0 : 1, f.vescOk ? "VESC_ON" : "VESC_LOST",
+                                   (f.vescOk ? "VESC通信復帰 | " : "VESC応答なし | ") + snapCtx(), true);
+                    prevVescOk = f.vescOk;
+                }
+                if (f.fault != prevFault) {
+                    if (f.fault > 0) {
+                        recordAppEvent(2, "VESC_FAULT",
+                                       String("FAULT #") + String(f.fault) + " (" + vescFaultName(f.fault) + ") | " + snapCtx(), true);
+                    } else {
+                        recordAppEvent(0, "FAULT_CLR",
+                                       String("FAULT解除 (前:#") + String(prevFault) + ") | " + snapCtx(), true);
+                    }
+                    prevFault = f.fault;
+                }
+                if (curOverV != prevOverV) {
+                    recordAppEvent(curOverV ? 2 : 0, curOverV ? "OVER_VOLT" : "VOLT_OK",
+                                   (curOverV ? "過電圧警告(>上限) | " : "過電圧解除 | ") + snapCtx(), curOverV);
+                    prevOverV = curOverV;
+                }
+                if (curLowV != prevLowV) {
+                    recordAppEvent(curLowV ? 1 : 0, curLowV ? "LOW_VOLT" : "LOW_VOLT_OK",
+                                   (curLowV ? "低電圧警告(<下限) | " : "低電圧復帰 | ") + snapCtx(), false);
+                    prevLowV = curLowV;
+                }
+                if (curOverT != prevOverT) {
+                    recordAppEvent(curOverT ? 2 : 0, curOverT ? "OVER_TEMP" : "TEMP_OK",
+                                   (curOverT ? "ESC過熱(>70C) | " : "ESC温度復帰 | ") + snapCtx(), curOverT);
+                    prevOverT = curOverT;
+                }
+                if (f.softCut != prevCut) {
+                    recordAppEvent(f.softCut ? 1 : 0, f.softCut ? "SOFT_CUT_ON" : "SOFT_CUT_OFF",
+                                   (f.softCut ? "ソフト緊急カットON | " : "ソフト緊急カット解除 | ") + snapCtx(), false);
+                    prevCut = f.softCut;
+                }
+            }
 
             bool movingOrActive = false;
             if (!gCfg.demoMode && f.vescOk) {
@@ -1946,6 +2089,7 @@ void setup() {
         doc["wheel"]   = gCfg.wheelM;
         doc["pole"]    = gCfg.polePairs;
         doc["cap"]     = gCfg.capWh;
+        doc["rpack"]   = r2(gCfg.rpackOhm);
         doc["demo"]       = gCfg.demoMode;
         doc["cloudMode"]  = gCfg.cloudMode;
         doc["camVflip"]   = gCfg.camVflip;
@@ -2108,6 +2252,7 @@ void setup() {
         if (doc["wheel"].is<float>())       nc.wheelM     = doc["wheel"].as<float>();
         if (doc["pole"].is<float>())        nc.polePairs  = doc["pole"].as<float>();
         if (doc["cap"].is<float>())         nc.capWh      = doc["cap"].as<float>();
+        if (doc["rpack"].is<float>())       nc.rpackOhm   = constrain(doc["rpack"].as<float>(), 0.05f, 10.0f);
         if (doc["demo"].is<bool>())         nc.demoMode   = doc["demo"].as<bool>();
         if (doc["cloudMode"].is<int>())     nc.cloudMode  = static_cast<uint8_t>(constrain(doc["cloudMode"].as<int>(), 0, 2));
         if (doc["camVflip"].is<bool>())     nc.camVflip   = doc["camVflip"].as<bool>();
@@ -2294,6 +2439,36 @@ void setup() {
         }
         httpServer.sendHeader("Access-Control-Allow-Origin", "*");
         httpServer.send(200, "text/plain; charset=utf-8", out);
+    });
+    httpServer.on("/api/events", HTTP_GET, []() {
+        JsonDocument doc;
+        doc["nowMs"] = millis();
+        JsonArray arr = doc["events"].to<JsonArray>();
+        if (gLogMutex && xSemaphoreTake(gLogMutex, pdMS_TO_TICKS(80)) == pdTRUE) {
+            size_t start = (gAppEventHead + APP_EVENT_CAP - gAppEventCount) % APP_EVENT_CAP;
+            for (size_t i = 0; i < gAppEventCount; ++i) {
+                const AppEventEntry& e = gAppEvents[(start + i) % APP_EVENT_CAP];
+                JsonObject o = arr.add<JsonObject>();
+                o["ts"]  = e.tsMs;
+                o["lv"]  = e.level;
+                o["cd"]  = e.code;
+                o["msg"] = e.detail;
+            }
+            xSemaphoreGive(gLogMutex);
+        }
+        String out;
+        serializeJson(doc, out);
+        httpServer.sendHeader("Access-Control-Allow-Origin", "*");
+        httpServer.send(200, "application/json", out);
+    });
+    httpServer.on("/api/events/clear", HTTP_POST, []() {
+        if (gLogMutex && xSemaphoreTake(gLogMutex, pdMS_TO_TICKS(80)) == pdTRUE) {
+            gAppEventHead = 0;
+            gAppEventCount = 0;
+            xSemaphoreGive(gLogMutex);
+        }
+        httpServer.sendHeader("Access-Control-Allow-Origin", "*");
+        httpServer.send(200, "application/json", "{\"ok\":true}");
     });
     httpServer.on("/update", HTTP_GET, []() {
         httpServer.send_P(200, "text/html", OTA_HTML);

@@ -86,6 +86,12 @@ label.fld input,label.fld select{background:#0b0f14;border:1px solid var(--borde
 .cam-prev{width:100%;max-height:240px;object-fit:contain;background:#000;border:1px solid var(--border);border-radius:8px;display:none;}
 .cam-prev.on{display:block;}
 pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;padding:10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#cbd5e1;max-height:360px;overflow:auto;white-space:pre-wrap;word-break:break-all;}
+.ev-list{background:#080b10;border:1px solid var(--border);border-radius:8px;padding:8px;max-height:260px;overflow:auto;display:flex;flex-direction:column;gap:5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;}
+.ev-row{display:flex;gap:6px;align-items:flex-start;padding:4px 6px;border-radius:5px;background:#101722;border-left:3px solid var(--accent);}
+.ev-row.warn{border-left-color:var(--warn);background:#1b160c;}
+.ev-row.err{border-left-color:var(--err);background:#231115;}
+.ev-tag{font-weight:800;white-space:nowrap;}
+.ev-time{color:var(--muted);white-space:nowrap;}
 .bar{height:12px;background:#0b0f14;border:1px solid var(--border);border-radius:6px;overflow:hidden;margin:8px 0;}
 .bar-fill{height:100%;width:0%;background:var(--ok);transition:width .1s;}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}
@@ -157,6 +163,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
     <div class="kpi-grid">
       <div class="kpi"><div class="k-lbl"><span>SPEED</span><span id="vGpsSpd">GPS 0.0</span></div><div class="k-val" id="vSpd" style="color:var(--accent)">0.0</div><div class="k-sub">km/h | DIST <b id="vDist">0.00</b> km</div></div>
       <div class="kpi"><div class="k-lbl"><span>POWER</span><span id="vDPwr">Δ0W/s</span></div><div class="k-val" id="vPwr" style="color:var(--ok)">0</div><div class="k-sub">W | EFF <b id="vEff">--</b></div></div>
+      <div class="kpi"><div class="k-lbl"><span>SYS EFF</span><span id="vRpack">R 1.30Ω</span></div><div class="k-val" id="vSysEff" style="color:var(--muted)">--%</div><div class="k-sub">ESC+M <b id="vEmEff">--%</b> | Pmech <b id="vPmech">0</b>W</div></div>
       <div class="kpi"><div class="k-lbl"><span>BATT V</span><span id="vSoc">100%</span></div><div class="k-val" id="vVbat">0.0</div><div class="k-sub">V | Wh <b id="vWh">0.00</b> / Ah <b id="vAh">0.000</b></div></div>
       <div class="kpi"><div class="k-lbl"><span>BATT A</span><span id="vDIbat">Δ0.0A/s</span></div><div class="k-val" id="vIbat">0.0</div><div class="k-sub">A (レギュ上限 5.0A/本)</div></div>
       <div class="kpi"><div class="k-lbl"><span>MOTOR A</span><span id="vDuty">DUTY 0%</span></div><div class="k-val" id="vImot" style="color:var(--eva)">0.0</div><div class="k-sub">A | MOTOR V <b id="vVmot">0.0</b> V</div></div>
@@ -164,7 +171,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
       <div class="kpi"><div class="k-lbl"><span>THROTTLE</span><span id="vCmdA">CMD 0.0A</span></div><div class="k-val" id="vThr">0%</div><div class="k-sub">VESC <b id="vVadc">0.00V</b> | G8 <b id="vG8">0</b></div></div>
     </div>
 
-    <div class="grid-3">
+    <div class="grid-2">
       <div class="card">
         <h2><span>速度 &amp; 電力 (直近2分)</span><span class="mono" style="font-size:11px;color:var(--muted)" id="cPts">0 pts</span></h2>
         <div class="legend">
@@ -189,6 +196,14 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
           <span class="lg-item"><i class="lg-sw" style="background:#ef4444"></i>FET Temp [℃]</span>
         </div>
         <div class="chart-wrap"><canvas id="chThrTmp"></canvas></div>
+      </div>
+      <div class="card">
+        <h2><span>システム効率 (0〜100%)</span></h2>
+        <div class="legend">
+          <span class="lg-item"><i class="lg-sw" style="background:#a78bfa"></i>Sys Eff [%]</span>
+          <span class="lg-item"><i class="lg-sw" style="background:#22c55e"></i>ESC+M [%]</span>
+        </div>
+        <div class="chart-wrap"><canvas id="chEff"></canvas></div>
       </div>
     </div>
 
@@ -312,6 +327,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
           <label class="fld">タイヤ外周長 [m]<input id="cWheel" type="number" step="0.001"></label>
           <label class="fld">モーター極対数<input id="cPole" type="number" step="1"></label>
           <label class="fld">電池総容量 [Wh]<input id="cCap" type="number" step="0.5"></label>
+          <label class="fld">電池内部抵抗 R_pack [Ω]<input id="cRpack" type="number" min="0.05" max="10" step="0.05"></label>
           <label class="fld">過電圧警告 [V]<input id="cHighV" type="number" min="20" max="62" step="0.5"></label>
           <label class="fld">ライダーHUD 画面回転<select id="cHudRot"><option value="0">AUTO (縦持ち時→90°横化)</option><option value="1">0° (標準)</option><option value="2">90° (右回転)</option><option value="3">180° (上下反転)</option><option value="4">270° (左回転)</option></select></label>
           <label class="fld">カメラ上下反転<select id="cVflip"><option value="1">反転 ON</option><option value="0">反転 OFF</option></select></label>
@@ -333,10 +349,20 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
 
   <!-- TAB 4: 診断ログ・生JSON・OTA -->
   <section id="pane-tools" class="pane">
+    <div class="card">
+      <h2>
+        <span>アプリ・エラー履歴 (/api/events)</span>
+        <span class="ctrl-row">
+          <button type="button" class="btn active" onclick="fetchEvents()">履歴更新</button>
+          <button type="button" class="btn err" onclick="clearEvents()">履歴クリア</button>
+        </span>
+      </h2>
+      <div id="eventList" class="ev-list"><span style="color:var(--muted)">履歴なし（エラー・警告・VESC状態変化が自動記録されます）</span></div>
+    </div>
     <div class="grid-2">
       <div class="card">
         <h2>
-          <span>診断ログ (/logs)</span>
+          <span>システム診断ログ (/logs)</span>
           <span class="ctrl-row">
             <button type="button" class="btn" id="btnAutoLog" onclick="toggleAutoLog()">自動更新: OFF</button>
             <button type="button" class="btn active" onclick="fetchLogs()">更新</button>
@@ -375,13 +401,13 @@ let selPreset = 0;
 
 // 直近120秒 (5Hz = 600点) ライブグラフ用リング
 const MAX_PTS = 600;
-const hist = { spd:[], pwr:[], vb:[], ib:[], im:[], thr:[], tf:[] };
+const hist = { spd:[], pwr:[], vb:[], ib:[], im:[], thr:[], tf:[], eta:[], emeff:[] };
 
 function switchTab(id){
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === id));
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + id));
   if(id === 'mon') drawAllCharts();
-  if(id === 'tools') fetchLogs();
+  if(id === 'tools'){ fetchLogs(); fetchEvents(); }
 }
 
 function drawChart(canvasId, series){
@@ -439,6 +465,10 @@ function drawAllCharts(){
   drawChart('chThrTmp', [
     {data:hist.thr, color:'#22c55e', min:0, max:100},
     {data:hist.tf,  color:'#ef4444', min:10, max:80}
+  ]);
+  drawChart('chEff', [
+    {data:hist.eta,   color:'#a78bfa', min:0, max:100},
+    {data:hist.emeff, color:'#22c55e', min:0, max:100}
   ]);
   const el = document.getElementById('cPts');
   if(el) el.textContent = hist.spd.length + ' pts';
@@ -680,6 +710,7 @@ async function loadConfig(){
     document.getElementById('cMotInv').value = (c.motorInvert === false) ? '0' : '1';
     document.getElementById('cHudRot').value = String(c.hudRot ?? 0);
     document.getElementById('cCap').value   = c.cap || 96;
+    document.getElementById('cRpack').value = c.rpack ?? 1.30;
     document.getElementById('cDemo').value     = c.demo ? '1' : '0';
     document.getElementById('cLowV').value     = c.lowVoltWarn ?? 42.0;
     document.getElementById('cHighV').value    = c.highVoltWarn ?? 56.5;
@@ -823,6 +854,7 @@ async function saveCfg(){
     motorInvert: document.getElementById('cMotInv').value === '1',
     hudRot: parseInt(document.getElementById('cHudRot').value, 10) || 0,
     cap:   parseFloat(document.getElementById('cCap').value) || 96,
+    rpack: parseFloat(document.getElementById('cRpack').value) || 1.30,
     demo:  document.getElementById('cDemo').value === '1',
     lowVoltWarn:  parseFloat(document.getElementById('cLowV').value) || 42.0,
     highVoltWarn: parseFloat(document.getElementById('cHighV').value) || 56.5,
@@ -862,14 +894,42 @@ async function fetchLogs(){
     box.scrollTop = box.scrollHeight;
   }catch(e){}
 }
+async function fetchEvents(){
+  try{
+    const r = await fetch('/api/events');
+    const j = await r.json();
+    const box = document.getElementById('eventList');
+    if(!box) return;
+    const evs = Array.isArray(j.events) ? j.events : [];
+    if(!evs.length){
+      box.innerHTML = '<span style="color:var(--muted)">履歴なし（エラー・警告・VESC状態変化が自動記録されます）</span>';
+      return;
+    }
+    const fmtUp = (ms) => {
+      const s = Math.floor((ms || 0) / 1000);
+      const m = Math.floor(s / 60);
+      return String(m).padStart(2,'0') + ':' + String(s % 60).padStart(2,'0');
+    };
+    box.innerHTML = evs.slice().reverse().map(e => {
+      const cls = e.lv >= 2 ? 'err' : (e.lv === 1 ? 'warn' : '');
+      const col = e.lv >= 2 ? 'var(--err)' : (e.lv === 1 ? 'var(--warn)' : 'var(--accent)');
+      const msg = String(e.msg || '').replace(/[<>&]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]));
+      return '<div class="ev-row ' + cls + '"><span class="ev-time">+' + fmtUp(e.ts) + '</span><span class="ev-tag" style="color:' + col + '">[' + (e.cd || 'EV') + ']</span><span>' + msg + '</span></div>';
+    }).join('');
+  }catch(e){}
+}
+async function clearEvents(){
+  if(!confirm('アプリ・エラー履歴をクリアしますか？')) return;
+  try{ await fetch('/api/events/clear', {method:'POST'}); fetchEvents(); }catch(e){}
+}
 function toggleAutoLog(){
   const b = document.getElementById('btnAutoLog');
   if(autoLogTimer){
     clearInterval(autoLogTimer); autoLogTimer = null;
     b.textContent = '自動更新: OFF'; b.className = 'btn';
   } else {
-    fetchLogs();
-    autoLogTimer = setInterval(fetchLogs, 2000);
+    fetchLogs(); fetchEvents();
+    autoLogTimer = setInterval(() => { fetchLogs(); fetchEvents(); }, 2000);
     b.textContent = '自動更新: ON'; b.className = 'btn active';
   }
 }
@@ -934,6 +994,18 @@ function connectWs(){
     document.getElementById('vPwr').textContent = Math.round(d.pwr);
     document.getElementById('vDPwr').textContent = 'Δ' + (d.dpwr>=0?'+':'') + Math.round(d.dpwr) + 'W/s';
     document.getElementById('vEff').textContent = d.dist > 0.05 ? (d.wh / d.dist).toFixed(1) + ' Wh/km' : '--';
+    const sysEl = document.getElementById('vSysEff');
+    const hasEta = (typeof d.eta === 'number' && d.eta >= 0);
+    if(sysEl){
+      sysEl.textContent = hasEta ? (d.eta.toFixed(1) + '%') : '--%';
+      sysEl.style.color = hasEta ? (d.eta >= 65 ? 'var(--ok)' : (d.eta >= 50 ? 'var(--warn)' : 'var(--err)')) : 'var(--muted)';
+    }
+    const emEl = document.getElementById('vEmEff');
+    if(emEl) emEl.textContent = (typeof d.eeta === 'number' && d.eeta >= 0) ? (d.eeta.toFixed(1) + '%') : '--%';
+    const pmEl = document.getElementById('vPmech');
+    if(pmEl) pmEl.textContent = Math.round(d.pmech || 0);
+    const rpEl = document.getElementById('vRpack');
+    if(rpEl && typeof d.rpack === 'number') rpEl.textContent = 'R ' + d.rpack.toFixed(2) + 'Ω';
     document.getElementById('vVbat').textContent = d.vb.toFixed(1);
     document.getElementById('vSoc').textContent = Math.round(d.soc) + '%';
     document.getElementById('vWh').textContent = d.wh.toFixed(2);
@@ -1017,6 +1089,8 @@ function connectWs(){
       pushHist('im',  d.im  || 0);
       pushHist('thr', thrPct);
       pushHist('tf',  d.tf  || 0);
+      pushHist('eta', hasEta ? d.eta : 0);
+      pushHist('emeff', (d.emeff !== undefined && d.emeff >= 0) ? d.emeff : 0);
       if(document.getElementById('pane-mon').classList.contains('active')){
         drawAllCharts();
       }

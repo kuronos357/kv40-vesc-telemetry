@@ -8,6 +8,47 @@ const CSV_COLS = [
   "lat", "lon", "gspd", "sat", "ax", "ay", "az", "thr", "mode",
 ];
 
+// システム効率 η_sys (電池内部発熱込み) 算出定数: Leafbike 14" 48V 1000W FOC実測
+const SYS_EFF_KT = 0.53844;
+const SYS_EFF_REF_WHEEL_M = 1.115;
+const SYS_EFF_IRON_C1 = 2.008;
+const SYS_EFF_IRON_C2 = 0.0395;
+let rpackOhm = parseFloat(localStorage.getItem("kv40_rpack_ohm") || "1.30");
+if (!Number.isFinite(rpackOhm) || rpackOhm < 0.05 || rpackOhm > 10) rpackOhm = 1.30;
+const rpackInputEl = document.getElementById("rpackInput");
+if (rpackInputEl) {
+  rpackInputEl.value = rpackOhm.toFixed(2);
+  rpackInputEl.addEventListener("change", () => {
+    const v = parseFloat(rpackInputEl.value);
+    if (Number.isFinite(v) && v >= 0.05 && v <= 10) {
+      rpackOhm = v;
+      localStorage.setItem("kv40_rpack_ohm", rpackOhm.toFixed(2));
+      if (typeof rebuildViewForVehicle === "function") rebuildViewForVehicle();
+    } else {
+      rpackInputEl.value = rpackOhm.toFixed(2);
+    }
+  });
+}
+
+function calcSystemEfficiency(f, rpack = rpackOhm) {
+  const vb = Number(f.vb) || 0;
+  const ib = Number(f.ib) || 0;
+  const im = Math.abs(Number(f.im) || 0);
+  const vRef = (Number(f.spd) || 0) / 3.6;
+  const omega = (2 * Math.PI * vRef) / SYS_EFF_REF_WHEEL_M;
+  const pEm = SYS_EFF_KT * im * omega;
+  const pIron = SYS_EFF_IRON_C1 * vRef + SYS_EFF_IRON_C2 * vRef * vRef;
+  const pMech = Math.max(0, pEm - pIron);
+  if (ib >= 1.5 && im > 0.2 && vb >= 5.0 && vRef >= 0.3) {
+    const pEsc = vb * ib;
+    const pChem = (vb + ib * rpack) * ib;
+    const emEff = pEsc > 1 ? Math.max(0, Math.min(99.9, (100 * pMech) / pEsc)) : null;
+    const sysEff = pChem > 1 ? Math.max(0, Math.min(99.9, (100 * pMech) / pChem)) : null;
+    return { sysEff, emEff, pMech };
+  }
+  return { sysEff: null, emEff: null, pMech };
+}
+
 const DEFAULT_WORKER_URL = "";
 const urlInput = document.getElementById("workerUrl");
 let savedWorkerUrl = localStorage.getItem("kv40_worker_url") || DEFAULT_WORKER_URL;
@@ -972,6 +1013,29 @@ const chart = new Chart(document.getElementById("chart"), {
   },
 });
 
+// --- 独立システム効率グラフ (システム効率 η_sys / ESC+モーター効率 η_em) ---
+const effChart = new Chart(document.getElementById("effChart"), {
+  type: "line",
+  data: {
+    labels: [],
+    datasets: [
+      { label: "システム効率 [%]", data: [], borderColor: "#a78bfa", borderWidth: 2, pointRadius: 0, spanGaps: false, yAxisID: "y" },
+      { label: "ESC+M 効率 [%]", data: [], borderColor: "#22c55e", borderWidth: 1.5, borderDash: [5, 4], pointRadius: 0, spanGaps: false, yAxisID: "y" },
+    ],
+  },
+  options: {
+    animation: false,
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: { mode: "index", intersect: false },
+    scales: {
+      x: { ticks: { color: "#7f93ad", maxTicksLimit: 8 }, grid: { color: "#1c2635" } },
+      y: { position: "left", min: 0, max: 100, ticks: { color: "#a78bfa" }, grid: { color: "#1c2635" }, title: { display: true, text: "効率 [%]", color: "#a78bfa" } },
+    },
+    plugins: { legend: { labels: { color: "#e6edf5" } } },
+  },
+});
+
 function matchesSelectedVehicle(f) {
   if (!selectedVehicle) return true;
   return String(f.vehicle || "KV40-01") === selectedVehicle;
@@ -982,16 +1046,24 @@ function rebuildViewForVehicle() {
   const recent = filtered.slice(-MAX_POINTS);
   chart.data.labels = [];
   for (const ds of chart.data.datasets) ds.data = [];
+  effChart.data.labels = [];
+  for (const ds of effChart.data.datasets) ds.data = [];
   const latlngs = [];
   for (const f of recent) {
-    chart.data.labels.push(new Date(f.rx_ms || Date.now()).toTimeString().slice(0, 8));
+    const tl = new Date(f.rx_ms || Date.now()).toTimeString().slice(0, 8);
+    chart.data.labels.push(tl);
     chart.data.datasets[0].data.push(f.spd);
     chart.data.datasets[1].data.push(f.ib);
     chart.data.datasets[2].data.push(f.im);
     chart.data.datasets[3].data.push(f.pwr);
+    const eff = calcSystemEfficiency(f);
+    effChart.data.labels.push(tl);
+    effChart.data.datasets[0].data.push(eff.sysEff !== null ? Number(eff.sysEff.toFixed(1)) : null);
+    effChart.data.datasets[1].data.push(eff.emEff !== null ? Number(eff.emEff.toFixed(1)) : null);
     if (f.lat && f.lon && Math.abs(f.lat) > 0.1) latlngs.push([f.lat, f.lon]);
   }
   chart.update("none");
+  effChart.update("none");
   trackLine.setLatLngs(latlngs);
   if (latlngs.length > 0) {
     const lastLl = latlngs[latlngs.length - 1];
@@ -1039,6 +1111,14 @@ function ingestFrames(frames, persist = true, skipReason = "") {
       chart.data.labels.shift();
       for (const ds of chart.data.datasets) ds.data.shift();
     }
+    const eff = calcSystemEfficiency(f);
+    effChart.data.labels.push(tLabel);
+    effChart.data.datasets[0].data.push(eff.sysEff !== null ? Number(eff.sysEff.toFixed(1)) : null);
+    effChart.data.datasets[1].data.push(eff.emEff !== null ? Number(eff.emEff.toFixed(1)) : null);
+    if (effChart.data.labels.length > MAX_POINTS) {
+      effChart.data.labels.shift();
+      for (const ds of effChart.data.datasets) ds.data.shift();
+    }
     if (f.lat && f.lon && Math.abs(f.lat) > 0.1) {
       const ll = [f.lat, f.lon];
       trackLine.addLatLng(ll);
@@ -1050,6 +1130,7 @@ function ingestFrames(frames, persist = true, skipReason = "") {
   }
   if (lastMatched) {
     chart.update("none");
+    effChart.update("none");
     updateCards(lastMatched, persist, skipReason);
   }
 }
@@ -1071,6 +1152,27 @@ function updateCards(f, persisted = true, skipReason = "") {
   document.getElementById("cIm").textContent = Number(f.im).toFixed(1);
   document.getElementById("cVm").textContent = Number(f.vm).toFixed(1);
   document.getElementById("cDuty").textContent = Math.round((f.duty || 0) * 100);
+  const eff = calcSystemEfficiency(f);
+  const cSysEl = document.getElementById("cSysEff");
+  if (cSysEl) {
+    if (eff.sysEff !== null) {
+      cSysEl.textContent = eff.sysEff.toFixed(1);
+      cSysEl.style.color = eff.sysEff >= 65 ? "var(--ok)" : (eff.sysEff >= 50 ? "var(--warn)" : "var(--err)");
+    } else {
+      cSysEl.textContent = "--";
+      cSysEl.style.color = "var(--muted)";
+    }
+  }
+  const cEmEl = document.getElementById("cEmEff");
+  if (cEmEl) cEmEl.textContent = eff.emEff !== null ? eff.emEff.toFixed(1) : "--";
+  const cPmEl = document.getElementById("cPmech");
+  if (cPmEl) cPmEl.textContent = Math.round(eff.pMech);
+  const etaEl = document.getElementById("cSysEta");
+  if (etaEl) {
+    const sStr = eff.sysEff !== null ? `${eff.sysEff.toFixed(1)}%` : "--%";
+    const eStr = eff.emEff !== null ? `${eff.emEff.toFixed(1)}%` : "--%";
+    etaEl.textContent = `SYS ${sStr} | ESC+M ${eStr}`;
+  }
   document.getElementById("cWh").textContent = Number(f.wh).toFixed(2);
   document.getElementById("cAh").textContent = Number(f.ah).toFixed(3);
   document.getElementById("cDist").textContent = Number(f.dist).toFixed(2);
@@ -1085,10 +1187,75 @@ function updateCards(f, persisted = true, skipReason = "") {
   if (f.vb > 56.5) alerts.push(`過電圧危険: ${f.vb.toFixed(1)}V (FSESC 4.12 60V上限)`);
   if (lowVoltWarn > 0 && f.vb > 5 && f.vb < lowVoltWarn) alerts.push(`低電圧警告: ${f.vb.toFixed(1)}V`);
   if (f.tf > 70) alerts.push(`ESC過熱: ${f.tf.toFixed(1)}℃`);
-  if (f.flt > 0) alerts.push(`VESC Fault Code: ${f.flt}`);
+  if (f.flt > 0) alerts.push(`VESC Fault Code: ${f.flt} (${vescFaultName(f.flt)})`);
   const box = document.getElementById("alertBox");
   box.style.display = alerts.length ? "block" : "none";
   box.textContent = alerts.join(" / ");
+  trackPitAlertHistory(f);
+}
+
+const VESC_FAULT_NAMES = {
+  0: "NONE", 1: "OVER_VOLTAGE", 2: "UNDER_VOLTAGE", 3: "DRV", 4: "ABS_OVER_CURRENT",
+  5: "OVER_TEMP_FET", 6: "OVER_TEMP_MOTOR", 7: "GATE_DRV_OV", 8: "GATE_DRV_UV",
+  9: "MCU_UV", 10: "WATCHDOG_RST", 16: "HIGH_OFFSET_CS1", 17: "HIGH_OFFSET_CS2", 18: "HIGH_OFFSET_CS3",
+};
+function vescFaultName(code) {
+  return VESC_FAULT_NAMES[Number(code)] || "UNKNOWN";
+}
+const pitAlertHistory = [];
+const pitAlertPrevState = new Map(); // vehicle -> { flt, ov, lv, ot }
+
+function pushPitAlert(level, vehicle, code, detail, rxMs) {
+  const tStr = new Date(rxMs || Date.now()).toTimeString().slice(0, 8);
+  pitAlertHistory.unshift({ tStr, level, vehicle, code, detail });
+  if (pitAlertHistory.length > 100) pitAlertHistory.pop();
+  renderPitAlertHistory();
+}
+
+function renderPitAlertHistory() {
+  const box = document.getElementById("pitErrLog");
+  if (!box) return;
+  if (!pitAlertHistory.length) {
+    box.innerHTML = `<span style="color:var(--muted);">エラー・警告の発生履歴はまだありません</span>`;
+    return;
+  }
+  box.innerHTML = pitAlertHistory.map((e) => {
+    const cls = e.level === "err" ? "err" : (e.level === "warn" ? "warn" : "");
+    const col = e.level === "err" ? "var(--err)" : (e.level === "warn" ? "var(--warn)" : "var(--accent)");
+    return `<div class="err-log-row ${cls}"><span style="color:var(--muted)">${escHtml(e.tStr)}</span><span style="color:${col};font-weight:800">[${escHtml(e.vehicle)} / ${escHtml(e.code)}]</span><span>${escHtml(e.detail)}</span></div>`;
+  }).join("");
+}
+
+function clearPitAlertHistory() {
+  pitAlertHistory.length = 0;
+  renderPitAlertHistory();
+}
+
+function trackPitAlertHistory(f) {
+  const veh = String(f.vehicle || "KV40-01");
+  const cur = {
+    flt: Number(f.flt || 0),
+    ov: Number(f.vb || 0) > 56.5,
+    lv: lowVoltWarn > 0 && Number(f.vb || 0) > 5 && Number(f.vb || 0) < lowVoltWarn,
+    ot: Number(f.tf || 0) > 70,
+  };
+  const ctx = `Vb=${Number(f.vb || 0).toFixed(2)}V Ib=${Number(f.ib || 0).toFixed(1)}A Im=${Number(f.im || 0).toFixed(1)}A T=${Number(f.tf || 0).toFixed(1)}℃ Spd=${Number(f.spd || 0).toFixed(1)}km/h`;
+  const prev = pitAlertPrevState.get(veh);
+  if (!prev) {
+    pitAlertPrevState.set(veh, cur);
+    if (cur.flt > 0) pushPitAlert("err", veh, `FAULT#${cur.flt}`, `${vescFaultName(cur.flt)} | ${ctx}`, f.rx_ms);
+    if (cur.ov) pushPitAlert("err", veh, "OVER_VOLT", `過電圧警告 | ${ctx}`, f.rx_ms);
+    if (cur.ot) pushPitAlert("err", veh, "OVER_TEMP", `ESC過熱 | ${ctx}`, f.rx_ms);
+    return;
+  }
+  if (cur.flt !== prev.flt) {
+    if (cur.flt > 0) pushPitAlert("err", veh, `FAULT#${cur.flt}`, `${vescFaultName(cur.flt)} | ${ctx}`, f.rx_ms);
+    else pushPitAlert("info", veh, "FAULT_CLR", `Fault解除 (前:#${prev.flt}) | ${ctx}`, f.rx_ms);
+  }
+  if (cur.ov !== prev.ov) pushPitAlert(cur.ov ? "err" : "info", veh, cur.ov ? "OVER_VOLT" : "VOLT_OK", `${cur.ov ? "過電圧発生" : "過電圧解除"} | ${ctx}`, f.rx_ms);
+  if (cur.lv !== prev.lv) pushPitAlert(cur.lv ? "warn" : "info", veh, cur.lv ? "LOW_VOLT" : "LOW_VOLT_OK", `${cur.lv ? "低電圧警告" : "低電圧復帰"} | ${ctx}`, f.rx_ms);
+  if (cur.ot !== prev.ot) pushPitAlert(cur.ot ? "err" : "info", veh, cur.ot ? "OVER_TEMP" : "TEMP_OK", `${cur.ot ? "ESC過熱(>70℃)" : "ESC温度復帰"} | ${ctx}`, f.rx_ms);
+  pitAlertPrevState.set(veh, cur);
 }
 
 function clearWsTimers() {

@@ -90,10 +90,15 @@ button:disabled{opacity:.45;cursor:not-allowed;}
 .box h3{font-size:13px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;}
 #map{height:340px;border-radius:8px;overflow:hidden;background:#0d131c;}
 .chart-wrap{position:relative;height:340px;}
+.eff-chart-wrap{position:relative;height:240px;}
 
 .laps{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;}
 .lap-list{display:flex;flex-wrap:wrap;gap:6px;font-family:monospace;font-size:12px;}
 .lap-chip{background:#0b0f14;border:1px solid var(--border);border-radius:6px;padding:4px 8px;}
+.err-log-list{background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px;max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:4px;font-family:monospace;font-size:11px;}
+.err-log-row{display:flex;gap:8px;align-items:baseline;padding:3px 6px;border-radius:5px;background:#131a24;border-left:3px solid var(--accent);}
+.err-log-row.warn{border-left-color:var(--warn);background:#1f190c;}
+.err-log-row.err{border-left-color:var(--err);background:#261116;}
 </style>
 </head>
 <body>
@@ -189,6 +194,7 @@ button:disabled{opacity:.45;cursor:not-allowed;}
   <div class="card"><div class="lbl">バッテリー電圧 / 残量</div><div class="val"><span id="cVb">0.0</span> <small>V</small></div><div class="sub">SOC: <span id="cSoc">100</span>%</div></div>
   <div class="card"><div class="lbl">バッテリー電流 / 電力</div><div class="val"><span id="cIb">0.0</span> <small>A</small></div><div class="sub">PWR: <span id="cPwr">0</span> W</div></div>
   <div class="card"><div class="lbl">モーター電流 / 電圧</div><div class="val"><span id="cIm">0.0</span> <small>A</small></div><div class="sub">Vmot: <span id="cVm">0.0</span> V (D:<span id="cDuty">0</span>%)</div></div>
+  <div class="card"><div class="lbl" style="display:flex;justify-content:space-between;align-items:center;gap:4px;"><span>システム効率</span><label style="font-size:10px;font-weight:600;display:inline-flex;align-items:center;gap:2px;text-transform:none;color:var(--muted);">R<input id="rpackInput" type="number" min="0.05" max="10" step="0.05" value="1.30" title="40S1P総内部抵抗 [Ω]" style="width:52px;padding:1px 4px;font-size:11px;font-family:monospace;">Ω</label></div><div class="val"><span id="cSysEff">--</span> <small>%</small></div><div class="sub">ESC+M: <span id="cEmEff">--</span>% | 軸: <span id="cPmech">0</span> W</div></div>
   <div class="card"><div class="lbl">総消費電力量</div><div class="val eva"><span id="cWh">0.00</span> <small>Wh</small></div><div class="sub">Ah: <span id="cAh">0.000</span> Ah</div></div>
   <div class="card"><div class="lbl">走行距離 / 電費</div><div class="val eva"><span id="cDist">0.00</span> <small>km</small></div><div class="sub">EFF: <span id="cEff">--</span> Wh/km</div></div>
   <div class="card"><div class="lbl">ESC温度 / Fault</div><div class="val"><span id="cTf">0.0</span> <small>℃</small></div><div class="sub">FAULT: <span id="cFlt">0</span> | SAT: <span id="cSat">0</span></div></div>
@@ -205,13 +211,23 @@ button:disabled{opacity:.45;cursor:not-allowed;}
   </div>
 </div>
 
-<div class="box laps">
+<div class="box" style="margin-bottom:10px;">
+  <h3><span>System Efficiency (システム効率 / ESC+M 効率 [%])</span><span id="cSysEta" style="font-family:monospace;color:var(--ok);">SYS --% | ESC+M --%</span></h3>
+  <div class="eff-chart-wrap"><canvas id="effChart"></canvas></div>
+</div>
+
+<div class="box laps" style="margin-bottom:10px;">
   <div style="display:flex;gap:8px;align-items:center;">
     <button class="primary" onclick="markLap()">ラップ計測</button>
     <button onclick="clearLaps()">ラップ消去</button>
     <span style="font-size:13px;font-family:monospace;">BEST: <b id="lapBest">--:--.--</b> | AVG: <b id="lapAvg">--:--.--</b></span>
   </div>
   <div id="lapList" class="lap-list"></div>
+</div>
+
+<div class="box">
+  <h3><span>エラー・警告履歴（ポップアップ消失後も保持）</span><button onclick="clearPitAlertHistory()" style="padding:3px 9px;font-size:11px;">履歴クリア</button></h3>
+  <div id="pitErrLog" class="err-log-list"><span style="color:var(--muted);">エラー・警告の発生履歴はまだありません</span></div>
 </div>
 
 <script src="./app.js"></script>
