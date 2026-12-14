@@ -37,6 +37,7 @@ struct RuntimeConfig {
     float  rpackOhm  = BATTERY_RPACK_OHM;
     bool   demoMode   = (DEMO_MODE == 1);
     bool   thrMcu     = (THROTTLE_MODE == 1);
+    float  thrCutV    = THROTTLE_CUT_VOLT_DEFAULT;
     bool     camVflip   = true;
     bool     camHmirror = false;
     uint8_t  camMode    = 0;  // 0:AUTO, 1:HIGH, 2:LITE, 3:MANUAL
@@ -192,6 +193,7 @@ void loadConfig() {
     gCfg.rpackOhm   = constrain(gPrefs.getFloat("rpack", BATTERY_RPACK_OHM), 0.05f, 10.0f);
     gCfg.demoMode   = gPrefs.getBool("demo", DEMO_MODE == 1);
     gCfg.thrMcu     = gPrefs.getBool("thr", THROTTLE_MODE == 1);
+    gCfg.thrCutV    = constrain(gPrefs.getFloat("thrcut", THROTTLE_CUT_VOLT_DEFAULT), 1.50f, 3.50f);
     gCfg.camVflip   = gPrefs.getBool("cvf", true);
     gCfg.camHmirror = gPrefs.getBool("chm", false);
     gCfg.camMode    = gPrefs.getUChar("cm", 0);
@@ -234,6 +236,7 @@ void saveConfig(const RuntimeConfig& c) {
     gPrefs.putFloat("rpack", constrain(c.rpackOhm, 0.05f, 10.0f));
     gPrefs.putBool("demo", c.demoMode);
     gPrefs.putBool("thr", c.thrMcu);
+    gPrefs.putFloat("thrcut", constrain(c.thrCutV, 1.50f, 3.50f));
     gPrefs.putBool("cvf", c.camVflip);
     gPrefs.putBool("chm", c.camHmirror);
     gPrefs.putUChar("cm", c.camMode);
@@ -1102,8 +1105,22 @@ void controlAndTelemetryTask(void* param) {
                 xSemaphoreTake(gStateMutex, portMAX_DELAY);
                 snap = gLatest;
                 xSemaphoreGive(gStateMutex);
-                cmdA = applyControlPolicy(thrNorm, snap);
+                if (mcuAdcV >= gCfg.thrCutV) {
+                    cmdA = 0.0f;
+                } else {
+                    cmdA = applyControlPolicy(thrNorm, snap);
+                }
                 vesc.setCurrent(cmdA);
+            } else {
+                // Phase1 (VESC直結) でも過電圧異常(GND断線等)検知時はマイコン側から強制0Aカット
+                float lastVescAdcV = 0.0f;
+                xSemaphoreTake(gStateMutex, portMAX_DELAY);
+                lastVescAdcV = gLatest.vescAdcVolt;
+                xSemaphoreGive(gStateMutex);
+                if (lastVescAdcV >= gCfg.thrCutV) {
+                    cmdA = 0.0f;
+                    vesc.setCurrent(0.0f);
+                }
             }
             xSemaphoreGive(gVescUartMutex);
         }
@@ -1182,6 +1199,15 @@ void controlAndTelemetryTask(void* param) {
                             if (vesc.getLimits(vl, 250)) {
                                 gLiveVescLimits = vl;
                                 gVescLimitsRead = true;
+                            }
+                        }
+                        static bool gAdcCutSynced = false;
+                        if (!gAdcCutSynced && fabsf(vd.rpm) < 50.0f) {
+                            if (vesc.setAdcVoltageMax(gCfg.thrCutV, 450)) {
+                                gAdcCutSynced = true;
+                                char cb[64];
+                                snprintf(cb, sizeof(cb), "[VESC] Synced adc.voltage_max=%.2fV", gCfg.thrCutV);
+                                appendWebLog(cb);
                             }
                         }
                     }
@@ -1278,9 +1304,11 @@ void controlAndTelemetryTask(void* param) {
             static bool prevLowV = false;
             static bool prevOverT = false;
             static bool prevCut = false;
+            static bool prevThrOverV = false;
             bool curOverV = f.vescOk && (f.vBat > gCfg.highVoltWarn);
             bool curLowV  = f.vescOk && (f.vBat > 5.0f && f.vBat < gCfg.lowVoltWarn);
             bool curOverT = f.vescOk && (f.tempFet > 70.0f);
+            bool curThrOverV = (f.throttleVolt >= gCfg.thrCutV);
             auto snapCtx = [&]() -> String {
                 char b[96];
                 snprintf(b, sizeof(b), "Vb=%.2fV Ib=%.1fA Im=%.1fA T=%.1fC Spd=%.1fkm/h",
@@ -1295,6 +1323,7 @@ void controlAndTelemetryTask(void* param) {
                 prevLowV   = curLowV;
                 prevOverT  = curOverT;
                 prevCut    = f.softCut;
+                prevThrOverV = curThrOverV;
             } else {
                 if (f.vescOk != prevVescOk) {
                     recordAppEvent(f.vescOk ? 0 : 1, f.vescOk ? "VESC_ON" : "VESC_LOST",
@@ -1330,6 +1359,15 @@ void controlAndTelemetryTask(void* param) {
                     recordAppEvent(f.softCut ? 1 : 0, f.softCut ? "SOFT_CUT_ON" : "SOFT_CUT_OFF",
                                    (f.softCut ? "ソフト緊急カットON | " : "ソフト緊急カット解除 | ") + snapCtx(), false);
                     prevCut = f.softCut;
+                }
+                if (curThrOverV != prevThrOverV) {
+                    char tb[80];
+                    snprintf(tb, sizeof(tb), "%s (%.2fV / 上限%.2fV) | ",
+                             curThrOverV ? "スロットル過電圧カット" : "スロットル電圧復帰",
+                             f.throttleVolt, gCfg.thrCutV);
+                    recordAppEvent(curThrOverV ? 2 : 0, curThrOverV ? "THR_OVERVOLT" : "THR_VOLT_OK",
+                                   String(tb) + snapCtx(), curThrOverV);
+                    prevThrOverV = curThrOverV;
                 }
             }
 
@@ -2099,6 +2137,7 @@ void setup() {
         doc["camQ"]       = gCfg.camQuality;
         doc["camDelay"]   = gCfg.camDelayMs;
         doc["thrMode"]    = gCfg.thrMcu;
+        doc["thrCutV"]    = r2(gCfg.thrCutV);
         doc["thrMin"]     = gCfg.thrMin;
         doc["thrMax"]     = gCfg.thrMax;
         doc["lowVoltWarn"]  = gCfg.lowVoltWarn;
@@ -2262,6 +2301,7 @@ void setup() {
         if (doc["camQ"].is<int>())          nc.camQuality = static_cast<uint8_t>(constrain(doc["camQ"].as<int>(), 15, 80));
         if (doc["camDelay"].is<int>())      nc.camDelayMs = static_cast<uint16_t>(constrain(doc["camDelay"].as<int>(), 20, 120));
         if (doc["thrMode"].is<bool>())      nc.thrMcu     = doc["thrMode"].as<bool>();
+        if (doc["thrCutV"].is<float>())     nc.thrCutV    = constrain(doc["thrCutV"].as<float>(), 1.50f, 3.50f);
         if (doc["thrMin"].is<int>())        nc.thrMin     = static_cast<uint16_t>(constrain(doc["thrMin"].as<int>(), 0, 4095));
         if (doc["thrMax"].is<int>())        nc.thrMax     = static_cast<uint16_t>(constrain(doc["thrMax"].as<int>(), 0, 4095));
         if (doc["lowVoltWarn"].is<float>())  nc.lowVoltWarn  = constrain(doc["lowVoltWarn"].as<float>(), 5.0f, 60.0f);

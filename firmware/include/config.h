@@ -29,6 +29,9 @@ struct WifiCred {
 // VESC Tool 透過 TCP-UART ブリッジ ポート番号 (VESC Tool の TCP 接続で使用)
 static constexpr uint16_t VESC_TCP_PORT = 65102;
 
+// スロットル過電圧異常カット既定値 [V] (GND断線暴走防止 / VESC app_adc_conf.voltage_max と自動同期)
+static constexpr float THROTTLE_CUT_VOLT_DEFAULT = 2.80f;
+
 // HUD テスト駆動 (長押しデッドマン式) の既定電流・安全上限 [A]
 static constexpr float TEST_DRIVE_DEFAULT_A  = 3.0f;
 static constexpr float TEST_DRIVE_MAX_A      = 8.0f;
@@ -37,7 +40,7 @@ static constexpr float REVERSE_MAX_CURRENT_A = 10.0f;
 
 // --- Cloudflare Workers テレメトリ送信設定 ---
 #ifndef FW_VERSION
-#define FW_VERSION "v1.6.1"
+#define FW_VERSION "v1.6.2"
 #endif
 static const char* VEHICLE_ID     = "KV40-01";
 static const bool  ENABLE_CLOUD_UPLINK = true;

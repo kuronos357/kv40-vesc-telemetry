@@ -286,6 +286,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
           <label class="fld">G8 ADC最小 (0%)<input id="cThrMin" type="number" min="0" max="4095" step="1"></label>
           <label class="fld">G8 ADC最大 (100%)<input id="cThrMax" type="number" min="0" max="4095" step="1"></label>
           <label class="fld">スロットル不感帯 [%]<input id="cThrDb" type="number" min="0" max="30" step="1"></label>
+          <label class="fld">スロットル上限カット [V]<input id="cThrCutV" type="number" min="1.5" max="3.5" step="0.05"></label>
           <label class="fld">テスト駆動 [A] (最大8A)<input id="cTestA" type="number" min="0.5" max="8" step="0.5"></label>
           <label class="fld">モーター回転方向 (VESC)<select id="cMotInv"><option value="1">反転 ON (現在の正方向)</option><option value="0">標準 OFF (逆回転)</option></select></label>
         </div>
@@ -726,6 +727,7 @@ async function loadConfig(){
     document.getElementById('cCamQ').value     = c.camQ ?? 50;
     document.getElementById('cCamDelay').value = c.camDelay ?? 55;
     document.getElementById('cThr').value      = c.thrMode ? '1' : '0';
+    document.getElementById('cThrCutV').value  = (c.thrCutV ?? 2.80).toFixed(2);
     document.getElementById('cThrMin').value   = c.thrMin ?? 950;
     document.getElementById('cThrMax').value   = c.thrMax ?? 3400;
     if(Array.isArray(c.presets) && c.presets.length === 4) presetsData = c.presets;
@@ -870,6 +872,7 @@ async function saveCfg(){
     camQ:       parseInt(document.getElementById('cCamQ').value, 10) || 50,
     camDelay:   parseInt(document.getElementById('cCamDelay').value, 10) || 55,
     thrMode: document.getElementById('cThr').value === '1',
+    thrCutV: parseFloat(document.getElementById('cThrCutV').value) || 2.80,
     thrMin:  parseInt(document.getElementById('cThrMin').value, 10) || 0,
     thrMax:  parseInt(document.getElementById('cThrMax').value, 10) || 4095
   };

@@ -352,17 +352,74 @@ public:
         return (ackLen >= 1 && ackBuf[0] == COMM_SET_MCCONF);
     }
 
+    // VESC APPCONF (FW 6.06: len=278, sig=2099347128) の app_adc_conf.voltage_max (offset 101, int16*1000) を読み取る
+    bool getAdcVoltageMax(float& vMaxOut, uint32_t timeoutMs = 300) {
+        if (!_serial) return false;
+        uint8_t rxBuf[320];
+        while (_serial->available()) _serial->read();
+        uint8_t req[1] = { COMM_GET_APPCONF };
+        sendPacket(req, 1);
+
+        int len = receivePacket(rxBuf, sizeof(rxBuf), timeoutMs);
+        if (len == (1 + APPCONF_LEN_606) && rxBuf[0] == COMM_GET_APPCONF) {
+            int sigIdx = 1;
+            uint32_t sig = static_cast<uint32_t>(readInt32(rxBuf, sigIdx));
+            if (sig == APPCONF_SIGNATURE_606) {
+                int vIdx = 1 + APPCONF_ADC_VMAX_OFFSET;
+                vMaxOut = static_cast<float>(readInt16(rxBuf, vIdx)) / 1000.0f;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // VESC APPCONF の app_adc_conf.voltage_max (offset 101) のみを安全に書き換えて EEPROM 保存する
+    bool setAdcVoltageMax(float vMax, uint32_t timeoutMs = 450) {
+        if (!_serial) return false;
+        uint8_t buf[320];
+        while (_serial->available()) _serial->read();
+        uint8_t req[1] = { COMM_GET_APPCONF };
+        sendPacket(req, 1);
+
+        int len = receivePacket(buf, sizeof(buf), timeoutMs);
+        if (len != (1 + APPCONF_LEN_606) || buf[0] != COMM_GET_APPCONF) return false;
+
+        int sigIdx = 1;
+        uint32_t sig = static_cast<uint32_t>(readInt32(buf, sigIdx));
+        if (sig != APPCONF_SIGNATURE_606) return false;
+
+        float clamped = constrain(vMax, 1.50f, 3.50f);
+        int16_t targetRaw = static_cast<int16_t>(lroundf(clamped * 1000.0f));
+        int curIdx = 1 + APPCONF_ADC_VMAX_OFFSET;
+        int16_t curRaw = readInt16(buf, curIdx);
+        if (curRaw == targetRaw) return true; // 変更なしのためEEPROM書込スキップ
+
+        writeInt16BE(buf, 1 + APPCONF_ADC_VMAX_OFFSET, targetRaw);
+        buf[0] = COMM_SET_APPCONF;
+        while (_serial->available()) _serial->read();
+        sendPacketLong(buf, 1 + APPCONF_LEN_606);
+
+        uint8_t ackBuf[16];
+        int ackLen = receivePacket(ackBuf, sizeof(ackBuf), timeoutMs);
+        return (ackLen >= 1 && ackBuf[0] == COMM_SET_APPCONF);
+    }
+
 private:
     static constexpr uint8_t  COMM_GET_VALUES          = 4;
     static constexpr uint8_t  COMM_SET_DUTY            = 5;
     static constexpr uint8_t  COMM_SET_CURRENT         = 6;
     static constexpr uint8_t  COMM_SET_MCCONF          = 13;
     static constexpr uint8_t  COMM_GET_MCCONF          = 14;
+    static constexpr uint8_t  COMM_SET_APPCONF         = 16;
+    static constexpr uint8_t  COMM_GET_APPCONF         = 17;
     static constexpr uint8_t  COMM_DETECT_HALL_FOC     = 28;
     static constexpr uint8_t  COMM_GET_DECODED_ADC     = 32;
     static constexpr uint32_t MCCONF_SIGNATURE_606     = 788332866UL;
     static constexpr size_t   MCCONF_HALL_TABLE_OFFSET = 219;
     static constexpr size_t   MCCONF_INVERT_OFFSET     = 416;
+    static constexpr uint32_t APPCONF_SIGNATURE_606    = 2099347128UL;
+    static constexpr size_t   APPCONF_LEN_606          = 278;
+    static constexpr size_t   APPCONF_ADC_VMAX_OFFSET  = 101;
 
     HardwareSerial* _serial = nullptr;
 
