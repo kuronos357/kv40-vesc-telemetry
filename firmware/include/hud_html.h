@@ -152,7 +152,7 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
       <div class="big-card">
         <div class="big-head"><span>MOTOR DRIVE</span><span id="vDuty">DUTY 0%</span></div>
         <div class="big-num"><b id="vImot">0.0</b><span>A</span></div>
-        <div class="big-sub">MOTOR V: <b id="vVmot">0.0</b> V</div>
+        <div class="big-sub">Vm <b id="vVmot">0.0</b>V | SYS EFF <b id="vSysEff" style="color:var(--muted)">--%</b></div>
       </div>
       <div class="big-card">
         <div class="big-head"><span>TRIP DISTANCE</span><span id="vElap">00:00</span></div>
@@ -480,6 +480,16 @@ function connectWs(){
     document.getElementById('vImot').textContent = d.im.toFixed(1);
     document.getElementById('vVmot').textContent = d.vm.toFixed(1);
     document.getElementById('vDuty').textContent = 'DUTY ' + Math.round(d.duty * 100) + '%';
+    const sysEl = document.getElementById('vSysEff');
+    if(sysEl){
+      if(typeof d.eta === 'number' && d.eta >= 0){
+        sysEl.textContent = d.eta.toFixed(0) + '%';
+        sysEl.style.color = d.eta >= 65 ? 'var(--ok)' : (d.eta >= 50 ? 'var(--warn)' : 'var(--err)');
+      } else {
+        sysEl.textContent = '--%';
+        sysEl.style.color = 'var(--muted)';
+      }
+    }
 
     document.getElementById('vDist').textContent = d.dist.toFixed(2);
     document.getElementById('vTemp').textContent = d.tf.toFixed(1);

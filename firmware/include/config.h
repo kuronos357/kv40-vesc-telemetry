@@ -61,6 +61,13 @@ static constexpr bool  DEFAULT_MOTOR_INVERT  = true;
 static constexpr float WHEEL_CIRCUMFERENCE_M = 1.115f;
 // 電池総定格エネルギー [Wh] (例: 単3 NiMH 1.2V × 2.0Ah × 40本 = 96.0 Wh)
 static constexpr float BATTERY_CAPACITY_WH   = 96.0f;
+// 40S1P 総内部抵抗初期値 [Ω] (実測後に開発UIからNVS変更可)
+static constexpr float BATTERY_RPACK_OHM     = 1.30f;
+// Leafbike 14" 48V 1000W FOC実測定数 (システム効率 η_sys 算出用)
+static constexpr float MOTOR_KT_NM_PER_A      = 0.53844f; // 1.5 * 23 * 0.015607 Wb
+static constexpr float MOTOR_IRON_REF_WHEEL_M = 1.115f;   // 無負荷損フィット基準外周 [m]
+static constexpr float MOTOR_IRON_C1          = 2.008f;   // 回転損1次係数 [W/(m/s)]
+static constexpr float MOTOR_IRON_C2          = 0.0395f;  // 回転損2次係数 [W/(m/s)^2]
 static constexpr float BATTERY_LOW_VOLT_WARN = 42.0f; // 1.05V/cell 警告ライン
 static constexpr float BATTERY_HIGH_VOLT_WARN = 56.5f; // FSESC 4.12 60V定格保護警告
 
