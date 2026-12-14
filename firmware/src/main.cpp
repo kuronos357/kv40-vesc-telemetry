@@ -163,17 +163,27 @@ void savePresetSlot(size_t i, const PowerPreset& pr) {
     p.end();
 }
 
+void saveConfig(const RuntimeConfig& c);
+
 void loadConfig() {
     gPrefs.begin("kv40", true);
     String savedDef = gPrefs.getString("def_ssid", "");
+    bool hasSavedSsid = gPrefs.isKey("ssid");
+    bool isPlaceholderWifi = String(WIFI_SSID).indexOf("<your-") >= 0 || String(WIFI_SSID).isEmpty();
     gCfg.ssid       = gPrefs.getString("ssid", WIFI_SSID);
     gCfg.pass       = gPrefs.getString("pass", WIFI_PASSWORD);
-    if (savedDef != WIFI_SSID && (gCfg.ssid.isEmpty() || gCfg.ssid == savedDef)) {
+    if (!isPlaceholderWifi && savedDef != WIFI_SSID && (gCfg.ssid.isEmpty() || gCfg.ssid == savedDef)) {
         gCfg.ssid = WIFI_SSID;
         gCfg.pass = WIFI_PASSWORD;
     }
     gCfg.url        = gPrefs.getString("url", TELEMETRY_URL);
     gCfg.key        = gPrefs.getString("key", TELEMETRY_KEY);
+    if (!hasSavedSsid && !isPlaceholderWifi && String(TELEMETRY_URL).indexOf("<your-") < 0) {
+        // 初回起動時に有効なWi-Fi/Cloudflare設定をNVSへ自動保存(機密ゼロ汎用バイナリの遠隔OTAでも設定保持)
+        gPrefs.end();
+        saveConfig(gCfg);
+        gPrefs.begin("kv40", true);
+    }
     gCfg.veh        = gPrefs.getString("veh", VEHICLE_ID);
     gCfg.wheelM     = gPrefs.getFloat("wheel", WHEEL_CIRCUMFERENCE_M);
     gCfg.polePairs  = gPrefs.getFloat("pole", MOTOR_POLE_PAIRS);
@@ -341,13 +351,18 @@ static String buildMdnsHost(const String& veh) {
     return out.isEmpty() ? String("kv40") : out;
 }
 
-static String buildPresenceUrl(const String& ingestUrl) {
+static String buildWorkerOrigin(const String& ingestUrl) {
     if (ingestUrl.length() <= 8 || ingestUrl.indexOf("<your-subdomain>") >= 0) return "";
     int idx = ingestUrl.indexOf("/api/ingest");
-    if (idx > 0) return ingestUrl.substring(0, idx) + "/api/presence";
+    if (idx > 0) return ingestUrl.substring(0, idx);
     int slash = ingestUrl.indexOf('/', 8);
-    if (slash > 0) return ingestUrl.substring(0, slash) + "/api/presence";
-    return ingestUrl + "/api/presence";
+    if (slash > 0) return ingestUrl.substring(0, slash);
+    return ingestUrl;
+}
+
+static String buildPresenceUrl(const String& ingestUrl) {
+    String base = buildWorkerOrigin(ingestUrl);
+    return base.isEmpty() ? String("") : (base + "/api/presence");
 }
 static volatile bool gApReady = false;
 static volatile bool gNetReady = false;
@@ -1247,6 +1262,124 @@ void controlAndTelemetryTask(void* param) {
 // ============================================================================
 // Core 0 タスク: Cloudflare Workers へコンパクト配列バッチ (v=2) 送信＋PSRAM自動再送
 // ============================================================================
+static void postRemoteOtaStatus(WiFiClientSecure& client, HTTPClient& http, const String& baseUrl,
+                                const String& otaId, const char* status, const String& msg) {
+    if (baseUrl.isEmpty()) return;
+    JsonDocument doc;
+    doc["mac"]    = WiFi.macAddress();
+    doc["id"]     = otaId;
+    doc["status"] = status;
+    doc["msg"]    = msg;
+    String body;
+    serializeJson(doc, body);
+    http.end();
+    http.setTimeout(4000);
+    if (http.begin(client, baseUrl + "/api/ota_status")) {
+        http.addHeader("Content-Type", "application/json");
+        http.addHeader("X-KV40-Key", gCfg.key);
+        http.POST(body);
+        http.end();
+    }
+}
+
+static void executeRemoteOta(WiFiClientSecure& client, HTTPClient& http, const String& baseUrl,
+                             const String& otaId, const String& proxyPath, const String& version) {
+    gOtaInProgress = true;
+    gTestAmps = 0.0f;
+    gSoftThrNorm = 0.0f;
+    if (vescTcpClient && vescTcpClient.connected()) {
+        vescTcpClient.stop();
+        gVescBridgeActive = false;
+    }
+    postRemoteOtaStatus(client, http, baseUrl, otaId, "downloading", "カメラ停止・ダウンロード開始 (" + version + ")");
+    // フラッシュ書込中のcam_taskスタック溢れとヒープ不足を防止
+    if (streamHttpd) {
+        httpd_stop(streamHttpd);
+        streamHttpd = nullptr;
+    }
+    if (gCamReady) {
+        gCamReady = false;
+        delay(80);
+        esp_camera_deinit();
+        digitalWrite(CAM_PIN_POWER, HIGH);
+    }
+
+    String binUrl = baseUrl + proxyPath;
+    appendWebLog("[R-OTA] Start " + version + " <- " + binUrl);
+    Serial.printf("[R-OTA] Downloading %s ...\n", binUrl.c_str());
+
+    http.end();
+    http.setReuse(false);
+    http.setTimeout(20000);
+    bool ok = false;
+    String errMsg;
+
+    if (http.begin(client, binUrl)) {
+        http.addHeader("X-KV40-Key", gCfg.key);
+        int code = http.GET();
+        if (code == 200) {
+            int total = http.getSize();
+            if (Update.begin(total > 0 ? static_cast<size_t>(total) : UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+                WiFiClient* stream = http.getStreamPtr();
+                uint8_t buf[2048];
+                size_t written = 0;
+                uint32_t lastRxMs = millis();
+                while (http.connected() && (total <= 0 || written < static_cast<size_t>(total))) {
+                    size_t avail = stream->available();
+                    if (avail > 0) {
+                        int n = stream->readBytes(buf, min(avail, sizeof(buf)));
+                        if (n > 0) {
+                            if (Update.write(buf, static_cast<size_t>(n)) != static_cast<size_t>(n)) {
+                                errMsg = String("write: ") + Update.errorString();
+                                break;
+                            }
+                            written += static_cast<size_t>(n);
+                            lastRxMs = millis();
+                        }
+                    } else {
+                        if (millis() - lastRxMs > 15000UL) {
+                            errMsg = "stream timeout";
+                            break;
+                        }
+                        vTaskDelay(pdMS_TO_TICKS(10));
+                    }
+                }
+                if (errMsg.isEmpty() && written > 100000) {
+                    if (Update.end(true)) {
+                        ok = true;
+                        Serial.printf("[R-OTA] Success: %u bytes\n", static_cast<unsigned>(written));
+                    } else {
+                        errMsg = String("end: ") + Update.errorString();
+                    }
+                } else if (errMsg.isEmpty()) {
+                    errMsg = "incomplete binary (" + String(written) + "B)";
+                }
+                if (!ok) Update.abort();
+            } else {
+                errMsg = String("begin: ") + Update.errorString();
+            }
+        } else {
+            errMsg = "HTTP " + String(code);
+        }
+        http.end();
+    } else {
+        errMsg = "http.begin failed";
+    }
+    http.setReuse(true);
+    http.setTimeout(4000);
+
+    if (ok) {
+        postRemoteOtaStatus(client, http, baseUrl, otaId, "ok", "書込完了・自動再起動中 (" + version + ")");
+        delay(500);
+        ESP.restart();
+    } else {
+        Serial.printf("[R-OTA] Failed: %s\n", errMsg.c_str());
+        appendWebLog("[R-OTA] Failed: " + errMsg);
+        postRemoteOtaStatus(client, http, baseUrl, otaId, "error", "失敗: " + errMsg);
+        gOtaInProgress = false;
+    }
+}
+
 void cloudUplinkTask(void* param) {
     static TelemetryFrame batch[MAX_SEND_BATCH];
     WiFiClientSecure client;
@@ -1333,10 +1466,14 @@ void cloudUplinkTask(void* param) {
                     httpReady = false;
                 }
                 int pCode = -1;
+                String pResp;
                 if (http.begin(client, pUrl)) {
                     http.addHeader("Content-Type", "application/json");
                     http.addHeader("X-KV40-Key", gCfg.key);
                     pCode = http.POST(pBody);
+                    if (pCode >= 200 && pCode < 300) {
+                        pResp = http.getString();
+                    }
                     http.end();
                 }
                 if (pCode >= 200 && pCode < 300) {
@@ -1344,6 +1481,27 @@ void cloudUplinkTask(void* param) {
                     lastPresenceIp = curIp;
                     lastPresenceMs = nowMs;
                     Serial.printf("[PRESENCE] OK (%d) %s -> %s\n", pCode, curIp.c_str(), gCfg.veh.c_str());
+
+                    // 遠隔OTA指令チェック (停車中のみ実行)
+                    if (pResp.indexOf("\"ota\"") >= 0 && pResp.indexOf("\"proxy_path\"") >= 0) {
+                        JsonDocument rdoc;
+                        if (deserializeJson(rdoc, pResp) == DeserializationError::Ok && rdoc["ota"].is<JsonObject>()) {
+                            String otaId = rdoc["ota"]["id"] | "";
+                            String pPath = rdoc["ota"]["proxy_path"] | "";
+                            String otaVer = rdoc["ota"]["version"] | "remote";
+                            String baseUrl = buildWorkerOrigin(gCfg.url);
+                            if (otaId.length() > 0 && pPath.length() > 4 && baseUrl.length() > 8) {
+                                bool moving = snap.vescOk &&
+                                              (snap.speedKmh >= 0.5f || fabsf(snap.iMot) >= 1.0f || fabsf(snap.throttleNorm) >= 0.03f);
+                                if (moving) {
+                                    Serial.println("[R-OTA] Deferred: vehicle is moving");
+                                    postRemoteOtaStatus(client, http, baseUrl, otaId, "pending", "走行中のため停車待ち");
+                                } else {
+                                    executeRemoteOta(client, http, baseUrl, otaId, pPath, otaVer);
+                                }
+                            }
+                        }
+                    }
                 } else {
                     // 失敗時は15秒後に再試行
                     lastPresenceMs = (nowMs > 45000UL) ? (nowMs - 45000UL) : 0;

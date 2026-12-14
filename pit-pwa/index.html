@@ -57,6 +57,12 @@ button.primary{background:#0ea5e9;border-color:#38bdf8;color:#04111a;}
 .dev-acts a.ota{color:var(--warn);}
 .dev-acts button.del{color:#fca5a5;border-color:#5c1f24;background:#261014;}
 .dev-empty{color:var(--muted);font-size:11px;font-family:monospace;}
+.ota-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px;}
+.ota-ctrl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+.ota-ctrl select{background:#0b0f14;border:1px solid var(--border);color:var(--text);padding:5px 8px;border-radius:6px;font-size:12px;}
+.ota-ctrl input[type="text"]{width:230px;padding:5px 8px;font-size:12px;font-family:monospace;}
+.ota-ctrl input[type="file"]{width:210px;padding:3px 6px;font-size:11px;font-family:monospace;}
+.ota-st{font-family:monospace;font-size:11px;color:var(--muted);}
 .drive-bar{display:flex;flex-direction:column;gap:6px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px;}
 .drive-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;}
 .drive-ctrl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
@@ -131,6 +137,25 @@ button:disabled{opacity:.45;cursor:not-allowed;}
   <div id="deviceList" class="dev-list">
     <span class="dev-empty">オンライン機体を待機中（カードをクリックで監視対象を切替）</span>
   </div>
+</div>
+
+<div class="ota-bar">
+  <div class="ota-ctrl">
+    <span style="color:var(--warn);font-weight:700;">遠隔OTA (ネット経由):</span>
+    <select id="otaTargetMac" title="送信先のオンライン機体">
+      <option value="">対象機体を選択</option>
+    </select>
+    <input id="otaBinFile" type="file" accept=".bin,application/octet-stream" title="手元の firmware.bin を直接選択">
+    <button class="primary" onclick="uploadDirectRemoteOta()">ファイル直送信OTA</button>
+    <select id="otaReleaseSelect" onchange="onSelectOtaRelease(this.value)" title="GitHub Releases の firmware.bin">
+      <option value="">Release選択</option>
+    </select>
+    <button onclick="fetchGithubReleases()" title="GitHub Releases を再取得">更新</button>
+    <input id="otaBinUrl" type="text" placeholder="GitHub firmware.bin URL" autocomplete="off">
+    <button onclick="sendRemoteOta()">URL送信</button>
+    <button class="danger" onclick="cancelRemoteOta()">取消</button>
+  </div>
+  <span id="otaRemoteStatus" class="ota-st">firmware.bin を選んで直送信（書込完了までこの画面を開いたままにしてください）</span>
 </div>
 
 <div class="drive-bar">

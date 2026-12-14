@@ -111,12 +111,16 @@ function renderDeviceList() {
     const dotCls = online ? "ok" : "warn";
     const selCls = selectedVehicle === veh ? " selected" : "";
     const ageStr = ageSec < 60 ? `${ageSec}s前` : `${Math.floor(ageSec / 60)}m前`;
+    const ota = d.ota;
+    const otaCls = !ota ? "" : (ota.status === "ok" ? "ok" : (ota.status === "error" ? "err" : "warn"));
+    const otaTag = ota ? `<span class="chk ${otaCls}" title="${escHtml(ota.msg || "")}">OTA:${escHtml(ota.status)}${ota.version ? "(" + escHtml(ota.version) + ")" : ""}</span>` : "";
     const chks = [
       `<span class="chk ${d.vesc ? "ok" : "warn"}">VESC:${d.vesc ? "OK" : "NO"}</span>`,
       `<span class="chk ${d.cam ? "ok" : "err"}">CAM:${d.cam ? "OK" : "ERR"}</span>`,
       `<span class="chk ${d.imu ? "ok" : "err"}">IMU:${d.imu ? "OK" : "ERR"}</span>`,
       `<span class="chk ${d.gps ? "ok" : ""}">GPS:${d.gps ? `FIX(${d.sat || 0})` : `0`}</span>`,
       d.heap ? `<span class="chk">HEAP:${d.heap}K</span>` : "",
+      otaTag,
     ].join("");
     parts.push(`
       <div class="dev-card${selCls}" onclick="selectMonitorVehicle('${escHtml(veh)}','${escHtml(host)}')" title="クリックでピット監視対象を ${escHtml(veh)} に切替">
@@ -152,6 +156,180 @@ function renderDeviceList() {
   }
 
   box.innerHTML = parts.join("");
+  syncOtaTargetSelect();
+}
+
+let cachedReleases = [];
+function syncOtaTargetSelect() {
+  const sel = document.getElementById("otaTargetMac");
+  if (!sel) return;
+  const prev = sel.value;
+  sel.innerHTML = `<option value="">対象機体を選択</option>`;
+  let matchedByVeh = "";
+  for (const d of cloudDevices) {
+    if (!d.mac) continue;
+    const tail = String(d.mac).replace(/:/g, "").slice(-4);
+    const opt = document.createElement("option");
+    opt.value = d.mac;
+    opt.textContent = `${d.vehicle || "KV40"} [${tail}] (${d.online ? "ONLINE" : "OFFLINE"})`;
+    sel.appendChild(opt);
+    if (selectedVehicle && d.vehicle === selectedVehicle) matchedByVeh = d.mac;
+  }
+  if (matchedByVeh) sel.value = matchedByVeh;
+  else if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  else if (cloudDevices.length === 1 && cloudDevices[0].mac) sel.value = cloudDevices[0].mac;
+
+  const active = cloudDevices.find((d) => d.mac === sel.value);
+  const stEl = document.getElementById("otaRemoteStatus");
+  if (stEl && active && active.ota) {
+    stEl.textContent = `[${active.vehicle}] ${active.ota.version || ""} ${active.ota.status}: ${active.ota.msg || ""}`;
+    stEl.style.color = active.ota.status === "ok" ? "var(--ok)" : (active.ota.status === "error" ? "var(--err)" : "var(--warn)");
+  }
+}
+
+function setOtaStatus(msg, color = "") {
+  const el = document.getElementById("otaRemoteStatus");
+  if (!el) return;
+  el.textContent = msg;
+  el.style.color = color || "var(--muted)";
+}
+
+async function fetchGithubReleases() {
+  const base = urlInput.value.trim().replace(/\/+$/, "");
+  const sel = document.getElementById("otaReleaseSelect");
+  if (!base || !sel) return;
+  try {
+    const r = await fetch(base + "/api/releases");
+    if (!r.ok) return;
+    const data = await r.json();
+    cachedReleases = Array.isArray(data.releases) ? data.releases : [];
+    sel.innerHTML = `<option value="">GitHub Release を選択 (${cachedReleases.length}件)</option>`;
+    for (const rel of cachedReleases) {
+      const opt = document.createElement("option");
+      opt.value = rel.bin_url;
+      const kb = rel.size ? ` (${Math.round(rel.size / 1024)}KB)` : "";
+      opt.textContent = `${rel.tag || rel.name}${kb}`;
+      opt.dataset.ver = rel.tag || rel.name || "release";
+      sel.appendChild(opt);
+    }
+  } catch {
+    // 無視
+  }
+}
+
+function onSelectOtaRelease(url) {
+  const inp = document.getElementById("otaBinUrl");
+  if (inp && url) inp.value = url;
+}
+
+async function postWorkerAuthed(path, payload) {
+  const base = urlInput.value.trim().replace(/\/+$/, "");
+  if (!base) throw new Error("Worker URL を設定してください");
+  let key = localStorage.getItem("kv40_ingest_key") || "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const r = await fetch(base + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-KV40-Key": key },
+      body: JSON.stringify(payload),
+    });
+    if (r.status === 401 && attempt === 0) {
+      const entered = prompt("Worker 認証キー (X-KV40-Key) を入力してください:");
+      if (!entered) throw new Error("認証キャンセル");
+      key = entered.trim();
+      localStorage.setItem("kv40_ingest_key", key);
+      continue;
+    }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    return data;
+  }
+  throw new Error("認証失敗");
+}
+
+async function uploadDirectRemoteOta() {
+  const base = urlInput.value.trim().replace(/\/+$/, "");
+  const mac = document.getElementById("otaTargetMac")?.value || "";
+  const fileInp = document.getElementById("otaBinFile");
+  const file = fileInp?.files?.[0];
+  if (!base) { alert("Worker URL を設定してください"); return; }
+  if (!mac) { alert("送信先の機体を選択してください"); return; }
+  if (!file) { alert("アップロードする firmware.bin を選択してください"); fileInp?.focus(); return; }
+  const dev = cloudDevices.find((d) => d.mac === mac);
+  const label = dev ? `${dev.vehicle} [${mac.replace(/:/g, "").slice(-4)}]` : mac;
+  const kb = Math.round(file.size / 1024);
+  if (!confirm(`${label} へ ${file.name} (${kb} KB) を直接アップロードして遠隔OTAを実行しますか？\n※マイコンの書込完了までこの画面を開いたままにしてください。`)) return;
+
+  let key = localStorage.getItem("kv40_ingest_key") || "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const qs = `?mac=${encodeURIComponent(mac)}&version=${encodeURIComponent(file.name.slice(0, 28))}`;
+      setOtaStatus(`アップロード中: 0% (${kb} KB)...`, "var(--warn)");
+      const res = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", base + "/api/ota_upload" + qs, true);
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        xhr.setRequestHeader("X-KV40-Key", key);
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) {
+            const pct = Math.round((e.loaded * 100) / e.total);
+            setOtaStatus(`アップロード中: ${pct}% (${Math.round(e.loaded / 1024)}/${kb} KB)`, "var(--warn)");
+          }
+        };
+        xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText });
+        xhr.onerror = () => reject(new Error("通信エラー"));
+        xhr.send(file);
+      });
+      if (res.status === 401 && attempt === 0) {
+        const entered = prompt("Worker 認証キー (X-KV40-Key) を入力してください:");
+        if (!entered) { setOtaStatus("認証キャンセル"); return; }
+        key = entered.trim();
+        localStorage.setItem("kv40_ingest_key", key);
+        continue;
+      }
+      const data = JSON.parse(res.text || "{}");
+      if (res.status < 200 || res.status >= 300 || !data.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      setOtaStatus(`${label} へ直送信予約完了（最大60秒以内に自動書込開始）`, "var(--ok)");
+      fetchCloudDevices();
+      return;
+    } catch (e) {
+      setOtaStatus(`直送信失敗: ${e.message}`, "var(--err)");
+      return;
+    }
+  }
+}
+
+async function sendRemoteOta() {
+  const mac = document.getElementById("otaTargetMac")?.value || "";
+  const url = (document.getElementById("otaBinUrl")?.value || "").trim();
+  if (!mac) { alert("送信先の機体を選択してください"); return; }
+  if (!url) { alert("GitHub Release を選択するか、GitHub の firmware.bin URL を入力してください"); return; }
+  const sel = document.getElementById("otaReleaseSelect");
+  const ver = sel?.selectedOptions?.[0]?.dataset?.ver || "custom";
+  const dev = cloudDevices.find((d) => d.mac === mac);
+  const label = dev ? `${dev.vehicle} [${mac.replace(/:/g, "").slice(-4)}]` : mac;
+  if (!confirm(`${label} へインターネット経由で遠隔OTA（${ver}）を送信しますか？\n※停車中のみ自動実行され、失敗時は旧ファームへ自動ロールバックされます。`)) return;
+  try {
+    setOtaStatus("遠隔OTA指令を送信中...", "var(--warn)");
+    await postWorkerAuthed("/api/ota_cmd", { mac, url, version: ver });
+    setOtaStatus(`${label} へ予約完了（次回生存報告・最大60秒以内に自動開始）`, "var(--ok)");
+    fetchCloudDevices();
+  } catch (e) {
+    setOtaStatus(`送信失敗: ${e.message}`, "var(--err)");
+  }
+}
+
+async function cancelRemoteOta() {
+  const mac = document.getElementById("otaTargetMac")?.value || "";
+  if (!mac) return;
+  try {
+    await postWorkerAuthed("/api/ota_cmd", { mac, cancel: true });
+    setOtaStatus("遠隔OTA指令を取り消しました");
+    fetchCloudDevices();
+  } catch (e) {
+    setOtaStatus(`取消失敗: ${e.message}`, "var(--err)");
+  }
 }
 async function fetchCloudDevices() {
   const base = urlInput.value.trim().replace(/\/+$/, "");
@@ -1269,5 +1447,6 @@ openLocalDb().then(() => {
   refreshRuns();
   fetchCloudConfig();
   fetchCloudDevices();
+  fetchGithubReleases();
   if (urlInput.value.trim()) connectWorker();
 });

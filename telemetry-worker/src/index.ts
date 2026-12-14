@@ -54,6 +54,36 @@ const HUB_SESSION_NAME = "kv40-main-session-v2";
 const DAILY_WRITE_LIMIT = 80000; // Free枠 100,000 rows_written/日 の80%で安全停止
 const DEVICE_TTL_MS = 15 * 60 * 1000; // 15分無応答でメモリから自動削除
 const DEVICE_ONLINE_MS = 150 * 1000;  // 2.5分以内をオンライン扱い
+const OTA_CMD_TTL_MS = 30 * 60 * 1000; // 遠隔OTA指令の有効期限 30分
+const OTA_MAX_BYTES = 3300000;         // ESP32-S3 OTAスロット上限(約3.3MB)
+const GITHUB_REPO = "kuronos357/kv40-vesc-telemetry";
+
+const ALLOWED_OTA_HOSTS = new Set([
+  "github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "raw.githubusercontent.com",
+]);
+
+function isAllowedOtaUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" && ALLOWED_OTA_HOSTS.has(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+interface OtaCommand {
+  id: string;
+  mac: string;
+  url: string;
+  version: string;
+  created_ms: number;
+  status: "pending" | "downloading" | "ok" | "error";
+  msg?: string;
+  updated_ms: number;
+}
 
 interface DevicePresence {
   mac: string;
@@ -157,6 +187,9 @@ export default {
     if (
       (url.pathname === "/api/ingest" ||
         url.pathname === "/api/presence" ||
+        url.pathname === "/api/ota_cmd" ||
+        url.pathname === "/api/ota_upload" ||
+        url.pathname === "/api/ota_status" ||
         url.pathname === "/api/clear" ||
         url.pathname === "/api/delete_run" ||
         url.pathname === "/api/config") &&
@@ -176,6 +209,16 @@ export default {
       return stub.fetch(request);
     }
 
+    if (url.pathname === "/api/ota_bin" && request.method === "GET") {
+      const key = request.headers.get("X-KV40-Key") || "";
+      if (env.INGEST_KEY && key !== env.INGEST_KEY) {
+        return new Response("Unauthorized", { status: 401, headers: CORS_HEADERS });
+      }
+      const id = env.TELEMETRY_HUB.idFromName(HUB_SESSION_NAME);
+      const stub = env.TELEMETRY_HUB.get(id);
+      return stub.fetch(request);
+    }
+
     const id = env.TELEMETRY_HUB.idFromName(HUB_SESSION_NAME);
     const stub = env.TELEMETRY_HUB.get(id);
 
@@ -186,6 +229,7 @@ export default {
       url.pathname === "/api/runs" ||
       url.pathname === "/api/stats" ||
       url.pathname === "/api/devices" ||
+      url.pathname === "/api/releases" ||
       url.pathname === "/api/config"
     ) {
       return stub.fetch(request);
@@ -205,6 +249,9 @@ export class TelemetryHub implements DurableObject {
   private dailyDay = "";
   private dailyWrites = 0;
   private devices = new Map<string, DevicePresence>();
+  private otaCmds = new Map<string, OtaCommand>();
+  private otaBlobs = new Map<string, Uint8Array>(); // 直接アップロードされたfirmware.bin(メモリ一時保持・SQLite消費0)
+  private releasesCache: { fetchedMs: number; items: unknown[] } = { fetchedMs: 0, items: [] };
 
   constructor(state: DurableObjectState) {
     this.state = state;
@@ -259,6 +306,24 @@ export class TelemetryHub implements DurableObject {
       }
     }
 
+    // Hibernation復帰時に遠隔OTA指令を復元 (1行のみ読込)
+    const savedOta = [...this.sql.exec(`SELECT v FROM kv_settings WHERE k = 'ota_cmds_json'`)];
+    if (savedOta.length > 0) {
+      try {
+        const arr = JSON.parse(String(savedOta[0].v)) as OtaCommand[];
+        const nowInit = Date.now();
+        if (Array.isArray(arr)) {
+          for (const c of arr) {
+            if (c && c.mac && nowInit - Number(c.created_ms || 0) <= OTA_CMD_TTL_MS) {
+              this.otaCmds.set(String(c.mac).toUpperCase(), c);
+            }
+          }
+        }
+      } catch {
+        // 破損時は空で継続
+      }
+    }
+
     // 既存データから runs_meta を初回のみバックフィル
     const migrated = [...this.sql.exec(`SELECT v FROM kv_settings WHERE k = 'runs_meta_v1'`)];
     if (migrated.length === 0) {
@@ -301,19 +366,44 @@ export class TelemetryHub implements DurableObject {
     };
   }
 
+  private persistOtaCmds(): void {
+    this.sql.exec(
+      `INSERT INTO kv_settings (k, v) VALUES ('ota_cmds_json', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
+      JSON.stringify([...this.otaCmds.values()])
+    );
+  }
+
   private getDevicesPayload(nowMs: number) {
     for (const [k, v] of this.devices.entries()) {
       if (nowMs - v.last_seen_ms > DEVICE_TTL_MS) {
         this.devices.delete(k);
       }
     }
+    for (const [k, c] of this.otaCmds.entries()) {
+      if (nowMs - c.created_ms > OTA_CMD_TTL_MS) {
+        this.otaBlobs.delete(c.id);
+        this.otaCmds.delete(k);
+      }
+    }
     return [...this.devices.values()]
       .sort((a, b) => b.last_seen_ms - a.last_seen_ms)
-      .map((d) => ({
-        ...d,
-        online: nowMs - d.last_seen_ms <= DEVICE_ONLINE_MS,
-        age_sec: Math.max(0, Math.round((nowMs - d.last_seen_ms) / 1000)),
-      }));
+      .map((d) => {
+        const ota = this.otaCmds.get(d.mac.toUpperCase());
+        return {
+          ...d,
+          online: nowMs - d.last_seen_ms <= DEVICE_ONLINE_MS,
+          age_sec: Math.max(0, Math.round((nowMs - d.last_seen_ms) / 1000)),
+          ota: ota
+            ? {
+                id: ota.id,
+                version: ota.version,
+                status: ota.status,
+                msg: ota.msg || "",
+                updated_ms: ota.updated_ms,
+              }
+            : null,
+        };
+      });
   }
 
   private broadcastDevices(nowMs: number): void {
@@ -449,7 +539,222 @@ export class TelemetryHub implements DurableObject {
         );
       }
       this.broadcastDevices(nowMs);
-      return new Response(JSON.stringify({ ok: true, count: this.devices.size }), {
+      const pendingOta = this.otaCmds.get(mac);
+      const otaPayload =
+        pendingOta && pendingOta.status === "pending" && nowMs - pendingOta.created_ms <= OTA_CMD_TTL_MS
+          ? {
+              id: pendingOta.id,
+              version: pendingOta.version,
+              proxy_path: `/api/ota_bin?mac=${encodeURIComponent(mac)}&id=${encodeURIComponent(pendingOta.id)}`,
+            }
+          : null;
+      return new Response(JSON.stringify({ ok: true, count: this.devices.size, ota: otaPayload }), {
+        headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+      });
+    }
+
+    // 遠隔OTA指令の登録・キャンセル (Pit PWA -> Worker / X-KV40-Key必須)
+    if (url.pathname === "/api/ota_cmd" && request.method === "POST") {
+      let body: Record<string, unknown> = {};
+      try {
+        body = (await request.json()) as Record<string, unknown>;
+      } catch {
+        return new Response(JSON.stringify({ ok: false, error: "invalid_json" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+        });
+      }
+      const mac = String(body.mac || "").trim().toUpperCase();
+      if (!mac) {
+        return new Response(JSON.stringify({ ok: false, error: "missing_mac" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+        });
+      }
+      if (body.cancel) {
+        const old = this.otaCmds.get(mac);
+        if (old) this.otaBlobs.delete(old.id);
+        this.otaCmds.delete(mac);
+        this.persistOtaCmds();
+        this.broadcastDevices(nowMs);
+        return new Response(JSON.stringify({ ok: true, canceled: true }), {
+          headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+        });
+      }
+      const binUrl = String(body.url || "").trim();
+      if (!isAllowedOtaUrl(binUrl)) {
+        return new Response(JSON.stringify({ ok: false, error: "url_not_allowed (GitHub HTTPS URLのみ許可)" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+        });
+      }
+      const version = String(body.version || "custom").trim().slice(0, 32);
+      const cmd: OtaCommand = {
+        id: `ota-${nowMs.toString(36)}`,
+        mac,
+        url: binUrl,
+        version,
+        created_ms: nowMs,
+        status: "pending",
+        msg: "マイコンの次回チェック待ち(最大60秒)",
+        updated_ms: nowMs,
+      };
+      this.otaCmds.set(mac, cmd);
+      this.persistOtaCmds();
+      this.broadcastDevices(nowMs);
+      return new Response(JSON.stringify({ ok: true, ota: cmd }), {
+        headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+      });
+    }
+
+    // Pit PWA からの firmware.bin 直接アップロード (DOメモリ一時保持・R2/SQLite不要)
+    if (url.pathname === "/api/ota_upload" && request.method === "POST") {
+      const mac = (url.searchParams.get("mac") || "").trim().toUpperCase();
+      const version = (url.searchParams.get("version") || "direct-upload").trim().slice(0, 32);
+      if (!mac) {
+        return new Response(JSON.stringify({ ok: false, error: "missing_mac" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+        });
+      }
+      const ab = await request.arrayBuffer();
+      if (ab.byteLength < 100000 || ab.byteLength > OTA_MAX_BYTES) {
+        return new Response(
+          JSON.stringify({ ok: false, error: `invalid_size (${ab.byteLength} bytes)` }),
+          { status: 400, headers: { "Content-Type": "application/json", ...CORS_HEADERS } }
+        );
+      }
+      const prev = this.otaCmds.get(mac);
+      if (prev) this.otaBlobs.delete(prev.id);
+      const id = `ota-${nowMs.toString(36)}`;
+      this.otaBlobs.set(id, new Uint8Array(ab));
+      const cmd: OtaCommand = {
+        id,
+        mac,
+        url: `mem://${id}`,
+        version,
+        created_ms: nowMs,
+        status: "pending",
+        msg: `直送信準備完了 (${Math.round(ab.byteLength / 1024)}KB / 最大60秒以内に開始)`,
+        updated_ms: nowMs,
+      };
+      this.otaCmds.set(mac, cmd);
+      this.persistOtaCmds();
+      this.broadcastDevices(nowMs);
+      return new Response(JSON.stringify({ ok: true, bytes: ab.byteLength, ota: cmd }), {
+        headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+      });
+    }
+
+    // マイコンからの遠隔OTA進捗報告 (X-KV40-Key必須)
+    if (url.pathname === "/api/ota_status" && request.method === "POST") {
+      let body: Record<string, unknown> = {};
+      try {
+        body = (await request.json()) as Record<string, unknown>;
+      } catch {
+        return new Response(JSON.stringify({ ok: false }), { status: 400, headers: CORS_HEADERS });
+      }
+      const mac = String(body.mac || "").trim().toUpperCase();
+      const id = String(body.id || "").trim();
+      const st = String(body.status || "").trim();
+      const msg = String(body.msg || "").trim().slice(0, 120);
+      const existing = this.otaCmds.get(mac);
+      if (existing && (!id || existing.id === id)) {
+        if (st === "pending" || st === "downloading" || st === "ok" || st === "error") {
+          existing.status = st;
+        }
+        existing.msg = msg;
+        existing.updated_ms = nowMs;
+        if (st === "ok" || st === "error") {
+          this.otaBlobs.delete(existing.id);
+        }
+        this.otaCmds.set(mac, existing);
+        this.persistOtaCmds();
+        this.broadcastDevices(nowMs);
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+      });
+    }
+
+    // 遠隔OTAバイナリ配信 (直接アップロードのメモリ配信 or GitHubリダイレクト中継)
+    if (url.pathname === "/api/ota_bin" && request.method === "GET") {
+      const mac = (url.searchParams.get("mac") || "").trim().toUpperCase();
+      const id = (url.searchParams.get("id") || "").trim();
+      const cmd = this.otaCmds.get(mac);
+      if (!cmd || cmd.id !== id) {
+        return new Response("OTA command not found", { status: 404, headers: CORS_HEADERS });
+      }
+      if (cmd.url.startsWith("mem://")) {
+        const blob = this.otaBlobs.get(cmd.id);
+        if (!blob) {
+          cmd.status = "error";
+          cmd.msg = "一時メモリ期限切れ(再アップロードしてください)";
+          cmd.updated_ms = nowMs;
+          this.persistOtaCmds();
+          this.broadcastDevices(nowMs);
+          return new Response("Uploaded binary expired", { status: 410, headers: CORS_HEADERS });
+        }
+        return new Response(blob, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(blob.byteLength),
+            ...CORS_HEADERS,
+          },
+        });
+      }
+      if (!isAllowedOtaUrl(cmd.url)) {
+        return new Response("OTA URL not allowed", { status: 403, headers: CORS_HEADERS });
+      }
+      const upstream = await fetch(cmd.url, {
+        redirect: "follow",
+        headers: { "User-Agent": "kv40-telemetry-worker" },
+      });
+      if (!upstream.ok || !upstream.body) {
+        return new Response(`Upstream error ${upstream.status}`, { status: 502, headers: CORS_HEADERS });
+      }
+      const outHeaders = new Headers(CORS_HEADERS);
+      outHeaders.set("Content-Type", "application/octet-stream");
+      const cl = upstream.headers.get("Content-Length");
+      if (cl) outHeaders.set("Content-Length", cl);
+      return new Response(upstream.body, { status: 200, headers: outHeaders });
+    }
+
+    // GitHub Releases 一覧 (firmware.bin 資産付きのみ抽出・60秒キャッシュ)
+    if (url.pathname === "/api/releases") {
+      if (nowMs - this.releasesCache.fetchedMs > 60000) {
+        try {
+          const r = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=10`, {
+            headers: { "User-Agent": "kv40-telemetry-worker", Accept: "application/vnd.github+json" },
+          });
+          if (r.ok) {
+            const raw = (await r.json()) as Array<{
+              tag_name?: string;
+              name?: string;
+              published_at?: string;
+              assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
+            }>;
+            const items = [];
+            for (const rel of raw || []) {
+              const bin = (rel.assets || []).find((a) => String(a.name || "").endsWith(".bin"));
+              if (!bin || !bin.browser_download_url) continue;
+              items.push({
+                tag: rel.tag_name || "",
+                name: rel.name || rel.tag_name || "",
+                published_at: rel.published_at || "",
+                bin_name: bin.name || "firmware.bin",
+                bin_url: bin.browser_download_url,
+                size: Number(bin.size || 0),
+              });
+            }
+            this.releasesCache = { fetchedMs: nowMs, items };
+          }
+        } catch {
+          // 取得失敗時は前回キャッシュを返す
+        }
+      }
+      return new Response(JSON.stringify({ repo: GITHUB_REPO, releases: this.releasesCache.items }), {
         headers: { "Content-Type": "application/json", ...CORS_HEADERS },
       });
     }
