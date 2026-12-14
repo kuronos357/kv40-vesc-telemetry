@@ -156,6 +156,7 @@ function renderDeviceList() {
     const otaCls = !ota ? "" : (ota.status === "ok" ? "ok" : (ota.status === "error" ? "err" : "warn"));
     const otaTag = ota ? `<span class="chk ${otaCls}" title="${escHtml(ota.msg || "")}">OTA:${escHtml(ota.status)}${ota.version ? "(" + escHtml(ota.version) + ")" : ""}</span>` : "";
     const chks = [
+      `<span class="chk ${d.fw ? "ok" : ""}">FW:${escHtml(d.fw || "<=v1.6.0")}</span>`,
       `<span class="chk ${d.vesc ? "ok" : "warn"}">VESC:${d.vesc ? "OK" : "NO"}</span>`,
       `<span class="chk ${d.cam ? "ok" : "err"}">CAM:${d.cam ? "OK" : "ERR"}</span>`,
       `<span class="chk ${d.imu ? "ok" : "err"}">IMU:${d.imu ? "OK" : "ERR"}</span>`,
@@ -212,7 +213,8 @@ function syncOtaTargetSelect() {
     const tail = String(d.mac).replace(/:/g, "").slice(-4);
     const opt = document.createElement("option");
     opt.value = d.mac;
-    opt.textContent = `${d.vehicle || "KV40"} [${tail}] (${d.online ? "ONLINE" : "OFFLINE"})`;
+    const fwStr = d.fw ? ` ${d.fw}` : "";
+    opt.textContent = `${d.vehicle || "KV40"} [${tail}]${fwStr} (${d.online ? "ONLINE" : "OFFLINE"})`;
     sel.appendChild(opt);
     if (selectedVehicle && d.vehicle === selectedVehicle) matchedByVeh = d.mac;
   }
@@ -235,26 +237,135 @@ function setOtaStatus(msg, color = "") {
   el.style.color = color || "var(--muted)";
 }
 
-async function fetchGithubReleases() {
+const GITHUB_RELEASES_API = "https://api.github.com/repos/kuronos357/kv40-vesc-telemetry/releases?per_page=10";
+
+async function fetchGithubReleases(forceRefresh = false) {
   const base = urlInput.value.trim().replace(/\/+$/, "");
   const sel = document.getElementById("otaReleaseSelect");
-  if (!base || !sel) return;
+  if (!sel) return [];
+  let items = [];
+  // 1. ブラウザから直接 GitHub Releases API を取得 (Worker共有IPのレート制限を回避)
   try {
-    const r = await fetch(base + "/api/releases");
-    if (!r.ok) return;
-    const data = await r.json();
-    cachedReleases = Array.isArray(data.releases) ? data.releases : [];
-    sel.innerHTML = `<option value="">GitHub Release を選択 (${cachedReleases.length}件)</option>`;
-    for (const rel of cachedReleases) {
-      const opt = document.createElement("option");
-      opt.value = rel.bin_url;
-      const kb = rel.size ? ` (${Math.round(rel.size / 1024)}KB)` : "";
-      opt.textContent = `${rel.tag || rel.name}${kb}`;
-      opt.dataset.ver = rel.tag || rel.name || "release";
-      sel.appendChild(opt);
+    const r = await fetch(GITHUB_RELEASES_API, {
+      headers: { Accept: "application/vnd.github+json" },
+      cache: forceRefresh ? "no-store" : "default",
+    });
+    if (r.ok) {
+      const raw = await r.json();
+      for (const rel of raw || []) {
+        if (rel.draft) continue;
+        const bin = (rel.assets || []).find((a) => String(a.name || "").endsWith(".bin"));
+        if (!bin || !bin.browser_download_url) continue;
+        items.push({
+          tag: rel.tag_name || "",
+          name: rel.name || rel.tag_name || "",
+          published_at: rel.published_at || "",
+          bin_name: bin.name || "firmware.bin",
+          bin_url: bin.browser_download_url,
+          size: Number(bin.size || 0),
+        });
+      }
     }
   } catch {
-    // 無視
+    // Workerフォールバックへ
+  }
+  // 2. フォールバック: Worker /api/releases
+  if (items.length === 0 && base) {
+    try {
+      const qs = forceRefresh ? "?refresh=1" : "";
+      const r = await fetch(base + "/api/releases" + qs);
+      if (r.ok) {
+        const data = await r.json();
+        if (Array.isArray(data.releases)) items = data.releases;
+      }
+    } catch {
+      // 無視
+    }
+  }
+  if (items.length > 0 || cachedReleases.length === 0) {
+    cachedReleases = items;
+  }
+  sel.innerHTML = `<option value="">GitHub Release を選択 (${cachedReleases.length}件)</option>`;
+  for (const rel of cachedReleases) {
+    const opt = document.createElement("option");
+    opt.value = rel.bin_url;
+    const kb = rel.size ? ` (${Math.round(rel.size / 1024)}KB)` : "";
+    opt.textContent = `${rel.tag || rel.name}${kb}`;
+    opt.dataset.ver = rel.tag || rel.name || "release";
+    sel.appendChild(opt);
+  }
+  return cachedReleases;
+}
+
+function compareSemver(a, b) {
+  const pa = String(a || "").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va !== vb) return va > vb ? 1 : -1;
+  }
+  return 0;
+}
+
+async function checkAndPromptFirmwareUpdate() {
+  const base = urlInput.value.trim().replace(/\/+$/, "");
+  if (!base) { alert("Worker URL を設定してください"); return; }
+  const selMac = document.getElementById("otaTargetMac");
+  let mac = selMac?.value || "";
+  if (!mac) {
+    const onlineDevs = cloudDevices.filter((d) => d.online && d.mac);
+    if (onlineDevs.length === 1) {
+      mac = onlineDevs[0].mac;
+      if (selMac) selMac.value = mac;
+    } else {
+      alert("更新を確認する対象機体を選択してください");
+      return;
+    }
+  }
+  const dev = cloudDevices.find((d) => d.mac === mac);
+  const label = dev ? `${dev.vehicle} [${mac.replace(/:/g, "").slice(-4)}]` : mac;
+  setOtaStatus(`${label}: GitHub Releases の最新を確認中...`, "var(--warn)");
+
+  const rels = await fetchGithubReleases(true);
+  if (!rels || rels.length === 0) {
+    setOtaStatus("GitHub Releases に firmware.bin が見つかりませんでした", "var(--err)");
+    return;
+  }
+  const latest = rels[0];
+  const latestTag = latest.tag || latest.name || "";
+  const curFw = String(dev?.fw || "").trim();
+  const isNewer = !curFw || compareSemver(latestTag, curFw) > 0;
+
+  if (!isNewer) {
+    setOtaStatus(`${label} は最新です (${curFw})`, "var(--ok)");
+    return;
+  }
+
+  const kb = latest.size ? `${Math.round(latest.size / 1024)} KB` : "サイズ不明";
+  const pub = latest.published_at ? new Date(latest.published_at).toLocaleString("ja-JP") : "";
+  const curLabel = curFw || "v1.6.0以前 (バージョン未報告)";
+  const msg =
+    `新しいファームウェアが利用可能です。\n\n` +
+    `対象機体: ${label}\n` +
+    `現在バージョン: ${curLabel}\n` +
+    `最新バージョン: ${latestTag} (${kb}${pub ? " / " + pub : ""})\n\n` +
+    `このまま遠隔OTAアップデートを開始しますか？\n` +
+    `※停車中のみ自動実行され、起動失敗時は旧ファームへ自動ロールバックされます。`;
+
+  if (!confirm(msg)) {
+    setOtaStatus(`更新あり (${curLabel} → ${latestTag}) / ユーザー取消`, "var(--muted)");
+    return;
+  }
+
+  try {
+    setOtaStatus(`${label} へ ${latestTag} の遠隔OTA指令を送信中...`, "var(--warn)");
+    await postWorkerAuthed("/api/ota_cmd", { mac, url: latest.bin_url, version: latestTag });
+    setOtaStatus(`${label} へ ${latestTag} を予約完了（最大60秒以内に自動書込開始）`, "var(--ok)");
+    fetchCloudDevices();
+  } catch (e) {
+    setOtaStatus(`送信失敗: ${e.message}`, "var(--err)");
   }
 }
 

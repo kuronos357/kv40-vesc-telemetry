@@ -150,17 +150,17 @@ button:disabled{opacity:.45;cursor:not-allowed;}
     <select id="otaTargetMac" title="送信先のオンライン機体">
       <option value="">対象機体を選択</option>
     </select>
-    <input id="otaBinFile" type="file" accept=".bin,application/octet-stream" title="手元の firmware.bin を直接選択">
-    <button class="primary" onclick="uploadDirectRemoteOta()">ファイル直送信OTA</button>
+    <button class="primary" onclick="checkAndPromptFirmwareUpdate()" title="GitHub Releases の最新を確認し、更新があれば確認ポップアップ後にOTA実行">更新を確認</button>
     <select id="otaReleaseSelect" onchange="onSelectOtaRelease(this.value)" title="GitHub Releases の firmware.bin">
       <option value="">Release選択</option>
     </select>
-    <button onclick="fetchGithubReleases()" title="GitHub Releases を再取得">更新</button>
     <input id="otaBinUrl" type="text" placeholder="GitHub firmware.bin URL" autocomplete="off">
     <button onclick="sendRemoteOta()">URL送信</button>
+    <input id="otaBinFile" type="file" accept=".bin,application/octet-stream" title="手元の firmware.bin を直接選択">
+    <button onclick="uploadDirectRemoteOta()">ファイル直送信</button>
     <button class="danger" onclick="cancelRemoteOta()">取消</button>
   </div>
-  <span id="otaRemoteStatus" class="ota-st">firmware.bin を選んで直送信（書込完了までこの画面を開いたままにしてください）</span>
+  <span id="otaRemoteStatus" class="ota-st">「更新を確認」で GitHub 最新版を照合し、確認ポップアップ後に遠隔OTAを実行します</span>
 </div>
 
 <div class="drive-bar">

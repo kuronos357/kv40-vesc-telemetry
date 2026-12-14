@@ -1590,6 +1590,7 @@ void cloudUplinkTask(void* param) {
                 JsonDocument pdoc;
                 pdoc["mac"]     = WiFi.macAddress();
                 pdoc["vehicle"] = gCfg.veh;
+                pdoc["fw"]      = FW_VERSION;
                 pdoc["ap_ssid"] = gApSsid;
                 pdoc["ip"]      = curIp;
                 pdoc["ssid"]    = WiFi.SSID();

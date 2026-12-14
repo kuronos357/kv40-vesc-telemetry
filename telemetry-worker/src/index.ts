@@ -88,6 +88,7 @@ interface OtaCommand {
 interface DevicePresence {
   mac: string;
   vehicle: string;
+  fw?: string;
   ap_ssid: string;
   ip: string;
   ssid: string;
@@ -506,6 +507,7 @@ export class TelemetryHub implements DurableObject {
       const entry: DevicePresence = {
         mac,
         vehicle,
+        fw: String(body.fw || "").trim().slice(0, 24),
         ap_ssid: String(body.ap_ssid || `${vehicle}-HUD`).trim().slice(0, 32),
         ip: String(body.ip || "").trim().slice(0, 40),
         ssid: String(body.ssid || "").trim().slice(0, 32),
@@ -523,6 +525,7 @@ export class TelemetryHub implements DurableObject {
       const changed =
         !prev ||
         prev.vehicle !== entry.vehicle ||
+        (prev.fw || "") !== (entry.fw || "") ||
         prev.ap_ssid !== entry.ap_ssid ||
         prev.ip !== entry.ip ||
         prev.ssid !== entry.ssid ||
@@ -721,9 +724,10 @@ export class TelemetryHub implements DurableObject {
       return new Response(upstream.body, { status: 200, headers: outHeaders });
     }
 
-    // GitHub Releases 一覧 (firmware.bin 資産付きのみ抽出・60秒キャッシュ)
+    // GitHub Releases 一覧 (firmware.bin 資産付きのみ抽出・60秒キャッシュ / ?refresh=1 で即時更新)
     if (url.pathname === "/api/releases") {
-      if (nowMs - this.releasesCache.fetchedMs > 60000) {
+      const forceRefresh = url.searchParams.get("refresh") === "1";
+      if (forceRefresh || nowMs - this.releasesCache.fetchedMs > 60000) {
         try {
           const r = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=10`, {
             headers: { "User-Agent": "kv40-telemetry-worker", Accept: "application/vnd.github+json" },

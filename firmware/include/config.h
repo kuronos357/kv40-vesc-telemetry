@@ -36,6 +36,9 @@ static constexpr float TEST_DRIVE_MAX_A      = 8.0f;
 static constexpr float REVERSE_MAX_CURRENT_A = 10.0f;
 
 // --- Cloudflare Workers テレメトリ送信設定 ---
+#ifndef FW_VERSION
+#define FW_VERSION "v1.6.1"
+#endif
 static const char* VEHICLE_ID     = "KV40-01";
 static const bool  ENABLE_CLOUD_UPLINK = true;
 
