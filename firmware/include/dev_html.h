@@ -226,6 +226,27 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
         <div id="camOffHint" style="color:var(--muted);font-size:12px;padding:16px 0;">帯域節約のため既定OFFです。上の「CAM: OFF」を押すと映像を表示します。</div>
       </div>
     </div>
+
+    <div class="card" style="margin-top:10px;">
+      <h2>
+        <span>電池パック内部抵抗 (R_pack) 実測</span>
+        <span class="ctrl-row">
+          <button type="button" class="btn active" id="btnRpackMeas" onclick="toggleRpackMeas()">計測開始</button>
+          <button type="button" class="btn" onclick="clearRpackMeas()">クリア</button>
+          <button type="button" class="btn warn" id="btnRpackApply" onclick="applyMeasuredRpack()" disabled>R_packへ保存</button>
+        </span>
+      </h2>
+      <div class="mono" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:12px;margin-bottom:6px;">
+        <span>R_pack: <b id="rpEst" style="color:var(--accent);font-size:15px;">--</b> Ω</span>
+        <span>1セル換算(40S): <b id="rpCell">--</b> mΩ</span>
+        <span>V_ocv: <b id="rpVocv">--</b> V</span>
+        <span>R²: <b id="rpR2">--</b></span>
+        <span>N=<b id="rpN">0</b> / ΔI=<b id="rpDi">0.0</b>A</span>
+        <span id="rpSt" style="color:var(--muted)">待機中</span>
+      </div>
+      <div class="chart-wrap" style="height:130px;"><canvas id="chRpack"></canvas></div>
+      <div style="font-size:11px;color:var(--muted);margin-top:6px;">※「計測開始」後、10〜20秒以内にテスト駆動やスロットルで無負荷(0A)↔負荷(ΔI≧2A)を2〜3回切り替えてください（安定化電源の電流制限時は正確に測れません）。</div>
+    </div>
   </section>
 
   <!-- TAB 2: プリセット・VESC・スロットル -->
@@ -1063,6 +1084,9 @@ function connectWs(){
     setDot('dGps', d.gfix ? 'ok' : 'warn');
     document.getElementById('vSat').textContent = d.sat;
     if(d.upm !== undefined){ cloudMode = d.upm; updateCloudBtn(cloudMode, d.upa); }
+    if(rpackMeasActive && d.vok && typeof d.ib === 'number' && typeof d.vb === 'number'){
+      ingestRpackSample(d.ib, d.vb);
+    }
     if(cloudMode === 2){ setDot('dPit', ''); document.getElementById('vPit').textContent = 'OFF'; }
     else if(d.uph){ setDot('dPit', 'warn'); document.getElementById('vPit').textContent = 'HOLD'; }
     else if(!d.upa && d.pq === 0){ setDot('dPit', ''); document.getElementById('vPit').textContent = 'IDLE(' + d.psent + ')'; }
@@ -1099,6 +1123,128 @@ function connectWs(){
       }
     }
   };
+}
+
+let rpackMeasActive = false;
+let rpackPts = [];
+let lastEstRpack = null;
+function toggleRpackMeas(){
+  rpackMeasActive = !rpackMeasActive;
+  const btn = document.getElementById('btnRpackMeas');
+  const st = document.getElementById('rpSt');
+  if(rpackMeasActive){
+    if(rpackPts.length === 0 && st){ st.textContent = '計測中: 負荷(ΔI≧2A)を2〜3回掛けてください'; st.style.color = 'var(--warn)'; }
+    if(btn){ btn.textContent = '計測停止'; btn.className = 'btn err'; }
+  } else {
+    if(btn){ btn.textContent = '計測開始'; btn.className = 'btn active'; }
+    if(st && rpackPts.length < 5){ st.textContent = '停止 (サンプル不足)'; st.style.color = 'var(--muted)'; }
+  }
+}
+function clearRpackMeas(){
+  rpackPts = [];
+  lastEstRpack = null;
+  document.getElementById('rpEst').textContent = '--';
+  document.getElementById('rpCell').textContent = '--';
+  document.getElementById('rpVocv').textContent = '--';
+  document.getElementById('rpR2').textContent = '--';
+  document.getElementById('rpN').textContent = '0';
+  document.getElementById('rpDi').textContent = '0.0';
+  document.getElementById('rpSt').textContent = rpackMeasActive ? '計測中: 負荷を掛けてください' : 'クリア済';
+  document.getElementById('rpSt').style.color = 'var(--muted)';
+  const ab = document.getElementById('btnRpackApply');
+  if(ab) ab.disabled = true;
+  drawRpackChart(null);
+}
+function ingestRpackSample(ib, vb){
+  if(vb < 15.0 || ib < -0.05) return;
+  rpackPts.push({ i: Math.max(0, ib), v: vb });
+  if(rpackPts.length > 300) rpackPts.shift();
+  const n = rpackPts.length;
+  document.getElementById('rpN').textContent = String(n);
+  let minI = Infinity, maxI = -Infinity, sx = 0, sy = 0;
+  for(const p of rpackPts){ if(p.i < minI) minI = p.i; if(p.i > maxI) maxI = p.i; sx += p.i; sy += p.v; }
+  const di = maxI - minI;
+  document.getElementById('rpDi').textContent = di.toFixed(1);
+  if(n < 5 || di < 0.5){
+    document.getElementById('rpSt').textContent = '計測中: 負荷差(ΔI≧2A)を増やしてください';
+    document.getElementById('rpSt').style.color = 'var(--warn)';
+    drawRpackChart(null);
+    return;
+  }
+  const mx = sx / n, my = sy / n;
+  let sxx = 0, sxy = 0, syy = 0;
+  for(const p of rpackPts){ const dx = p.i - mx, dy = p.v - my; sxx += dx*dx; sxy += dx*dy; syy += dy*dy; }
+  if(sxx <= 1e-6){ drawRpackChart(null); return; }
+  const r = -sxy / sxx;
+  const vocv = my + r * mx;
+  const r2 = (syy > 1e-6) ? Math.max(0, Math.min(1, (sxy*sxy)/(sxx*syy))) : 0;
+  document.getElementById('rpEst').textContent = r > 0 ? r.toFixed(3) : '--';
+  document.getElementById('rpCell').textContent = r > 0 ? ((r / 40.0) * 1000.0).toFixed(1) : '--';
+  document.getElementById('rpVocv').textContent = vocv.toFixed(2);
+  document.getElementById('rpR2').textContent = r2.toFixed(3);
+  const st = document.getElementById('rpSt');
+  const ab = document.getElementById('btnRpackApply');
+  const valid = (r >= 0.05 && r <= 10.0 && di >= 1.5);
+  lastEstRpack = valid ? r : null;
+  if(ab) ab.disabled = !valid;
+  if(valid && r2 >= 0.80 && di >= 2.0){
+    st.textContent = '計測良好 (反映可)'; st.style.color = 'var(--ok)';
+  } else if(valid){
+    st.textContent = '参考値 (負荷をもう少し掛けると精度向上)'; st.style.color = 'var(--warn)';
+  } else {
+    st.textContent = '負荷不足または範囲外'; st.style.color = 'var(--err)';
+  }
+  drawRpackChart({ r, vocv });
+}
+function drawRpackChart(fit){
+  const cv = document.getElementById('chRpack');
+  if(!cv) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || 300, h = cv.clientHeight || 130;
+  if(cv.width !== Math.round(w*dpr) || cv.height !== Math.round(h*dpr)){ cv.width = Math.round(w*dpr); cv.height = Math.round(h*dpr); }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#0b0f14'; ctx.fillRect(0, 0, w, h);
+  const padL = 40, padR = 12, padT = 10, padB = 20;
+  const pw = Math.max(10, w - padL - padR), ph = Math.max(10, h - padT - padB);
+  if(rpackPts.length === 0){
+    ctx.fillStyle = '#64748b'; ctx.font = '11px monospace';
+    ctx.fillText('I_bat [A] vs V_bat [V] 散布図 (計測開始でプロット)', padL, h/2);
+    return;
+  }
+  let minI = 0, maxI = 2, minV = Infinity, maxV = -Infinity;
+  for(const p of rpackPts){ if(p.i > maxI) maxI = p.i; if(p.v < minV) minV = p.v; if(p.v > maxV) maxV = p.v; }
+  maxI = Math.ceil(maxI * 1.1 * 10) / 10;
+  const vPad = Math.max(0.5, (maxV - minV) * 0.15);
+  minV -= vPad; maxV += vPad;
+  const xOf = (i) => padL + (i - minI) / Math.max(0.1, maxI - minI) * pw;
+  const yOf = (v) => padT + (1 - (v - minV) / Math.max(0.1, maxV - minV)) * ph;
+  ctx.strokeStyle = '#1f2937'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, padT+ph); ctx.lineTo(padL+pw, padT+ph); ctx.stroke();
+  ctx.fillStyle = '#94a3b8'; ctx.font = '10px monospace';
+  ctx.fillText(maxV.toFixed(1)+'V', 2, padT+8);
+  ctx.fillText(minV.toFixed(1)+'V', 2, padT+ph);
+  ctx.fillText('0A', padL, h-4);
+  ctx.fillText(maxI.toFixed(1)+'A', padL+pw-26, h-4);
+  ctx.fillStyle = 'rgba(56,189,248,0.75)';
+  for(const p of rpackPts){ ctx.beginPath(); ctx.arc(xOf(p.i), yOf(p.v), 2.3, 0, Math.PI*2); ctx.fill(); }
+  if(fit && fit.r > 0){
+    ctx.strokeStyle = '#a78bfa'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(xOf(0), yOf(fit.vocv));
+    ctx.lineTo(xOf(maxI), yOf(fit.vocv - fit.r * maxI));
+    ctx.stroke();
+  }
+}
+async function applyMeasuredRpack(){
+  if(lastEstRpack === null) return;
+  const val = Math.round(lastEstRpack * 100) / 100;
+  if(!confirm('計測した内部抵抗 R_pack = ' + val.toFixed(2) + ' Ω を NVS へ保存して再起動しますか？')) return;
+  const el = document.getElementById('cRpack');
+  if(el) el.value = val.toFixed(2);
+  await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ rpack: val })});
+  alert('R_pack = ' + val.toFixed(2) + ' Ω を保存しました。再起動します...');
 }
 
 loadConfig();

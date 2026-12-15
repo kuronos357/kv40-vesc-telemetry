@@ -1026,9 +1026,41 @@ void controlAndTelemetryTask(void* param) {
         }
 
         uint32_t now = millis();
-        int rawAdc = analogRead(PIN_THROTTLE_ADC);
+        // G8 スロットル 3段ノイズ・スパイク除去フィルタ:
+        // 1) バースト5点中央値 (PWM/Wi-Fi高周波ノイズを遅延なしで除去)
+        auto median5i = [](int a[5]) -> int {
+            int b[5] = { a[0], a[1], a[2], a[3], a[4] };
+            for (int i = 1; i < 5; ++i) {
+                int k = b[i], j = i - 1;
+                while (j >= 0 && b[j] > k) { b[j + 1] = b[j]; --j; }
+                b[j + 1] = k;
+            }
+            return b[2];
+        };
+        int burstRaw[5], burstMv[5];
+        for (int bi = 0; bi < 5; ++bi) {
+            burstRaw[bi] = analogRead(PIN_THROTTLE_ADC);
+            burstMv[bi]  = analogReadMilliVolts(PIN_THROTTLE_ADC);
+        }
+        int medBurstRaw = median5i(burstRaw);
+        int medBurstMv  = median5i(burstMv);
+
+        // 2) 時間方向5点中央値 (1〜2周期の接触不良・単発スパイクを除去)
+        static int   histRaw[5] = { 0, 0, 0, 0, 0 };
+        static int   histMv[5]  = { 0, 0, 0, 0, 0 };
+        static uint8_t histIdx  = 0;
+        static bool    histInit = false;
+        if (!histInit) {
+            for (int i = 0; i < 5; ++i) { histRaw[i] = medBurstRaw; histMv[i] = medBurstMv; }
+            histInit = true;
+        } else {
+            histRaw[histIdx] = medBurstRaw;
+            histMv[histIdx]  = medBurstMv;
+            histIdx = (histIdx + 1) % 5;
+        }
+        int rawAdc = median5i(histRaw);
+        float mcuAdcV = static_cast<float>(median5i(histMv)) / 1000.0f;
         gLatestRawAdc = static_cast<uint16_t>(constrain(rawAdc, 0, 4095));
-        float mcuAdcV = static_cast<float>(analogReadMilliVolts(PIN_THROTTLE_ADC)) / 1000.0f;
 
         float thrNorm = 0.0f;
         float cmdA = 0.0f;
@@ -1041,15 +1073,32 @@ void controlAndTelemetryTask(void* param) {
             softThrActive = false;
         }
 
+        // 3) 非対称スルーレート制限 (上昇側のみ丸めて衝撃を抑制、戻し側は即時0追従)
+        static float    slewThrNorm   = 0.0f;
+        static uint32_t lastSlewMs    = 0;
         if (gCfg.thrMcu) {
+            float rawNorm = 0.0f;
             int32_t span = static_cast<int32_t>(gCfg.thrMax) - static_cast<int32_t>(gCfg.thrMin);
             if (abs(span) >= 50) {
-                thrNorm = static_cast<float>(rawAdc - static_cast<int32_t>(gCfg.thrMin)) /
+                rawNorm = static_cast<float>(rawAdc - static_cast<int32_t>(gCfg.thrMin)) /
                           static_cast<float>(span);
-                thrNorm = constrain(thrNorm, 0.0f, 1.0f);
-            } else {
-                thrNorm = 0.0f;
+                rawNorm = constrain(rawNorm, 0.0f, 1.0f);
             }
+            if (mcuAdcV >= gCfg.thrCutV) {
+                slewThrNorm = 0.0f;
+            } else {
+                float dtS = (lastSlewMs == 0) ? 0.02f : constrain((now - lastSlewMs) / 1000.0f, 0.005f, 0.25f);
+                if (rawNorm > slewThrNorm) {
+                    slewThrNorm = min(rawNorm, slewThrNorm + THROTTLE_RISE_RATE_PER_S * dtS);
+                } else {
+                    slewThrNorm = rawNorm; // 戻し・減速は遅れなしで即追従
+                }
+            }
+            lastSlewMs = now;
+            thrNorm = slewThrNorm;
+        } else {
+            slewThrNorm = 0.0f;
+            lastSlewMs = now;
         }
         if (softThrActive) {
             thrNorm = constrain(gSoftThrNorm, -1.0f, 1.0f);

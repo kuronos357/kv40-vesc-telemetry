@@ -40,7 +40,7 @@ static constexpr float REVERSE_MAX_CURRENT_A = 10.0f;
 
 // --- Cloudflare Workers テレメトリ送信設定 ---
 #ifndef FW_VERSION
-#define FW_VERSION "v1.6.2"
+#define FW_VERSION "v1.6.3"
 #endif
 static const char* VEHICLE_ID     = "KV40-01";
 static const bool  ENABLE_CLOUD_UPLINK = true;
@@ -79,9 +79,11 @@ static constexpr float BATTERY_HIGH_VOLT_WARN = 56.5f; // FSESC 4.12 60V定格�
 
 // --- スロットル・制御リミット設定 (THROTTLE_MODE == 1 用) ---
 static constexpr int   PIN_THROTTLE_ADC   = 8;      // 底面空きピン GPIO 8 (ADC1_CH7)
-static constexpr int   THROTTLE_ADC_MIN   = 1166;   // 0.90V相当 (実測アイドル0.82V+余裕、FS 3.16V基準)
+static constexpr int   THROTTLE_ADC_MIN   = 1300;   // 約1.00V相当 (戻り渋り・ノイズと操作感のバランス、FS 3.16V基準)
 static constexpr int   THROTTLE_ADC_MAX   = 2786;   // 2.15V相当 (実測全開2.25V-余裕、FS 3.16V基準)
 static constexpr float THROTTLE_DEADBAND  = 0.05f;  // 5%デッドバンド
+// G8 スロットル非対称スルーレート上限 (上昇側のみ制限しパルス衝撃を抑制、戻し側は即時0追従)
+static constexpr float THROTTLE_RISE_RATE_PER_S = 1.8f; // 0->100% 最短約0.55s
 static constexpr float MODE_MAX_CURRENT_A[3] = {
     10.0f, // Mode 0: ECO
     18.0f, // Mode 1: NORMAL
