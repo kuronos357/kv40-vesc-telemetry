@@ -11,6 +11,8 @@ import socket
 import struct
 import time
 
+from vesc_proto import DEFAULT_HOST, DEFAULT_PORT, pack_vesc, recv_packet
+
 COMM_FW_VERSION = 0
 COMM_GET_VALUES = 4
 COMM_SET_MCCONF = 13
@@ -20,76 +22,10 @@ COMM_DETECT_HALL_FOC = 28
 COMM_DETECT_MOTOR_FLUX_LINKAGE_OPENLOOP = 57
 
 
-def crc16(data: bytes) -> int:
-    crc = 0
-    for b in data:
-        crc ^= b << 8
-        for _ in range(8):
-            if crc & 0x8000:
-                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
-            else:
-                crc = (crc << 1) & 0xFFFF
-    return crc
-
-
-def pack_vesc(payload: bytes) -> bytes:
-    n = len(payload)
-    if n <= 255:
-        hdr = bytes([2, n])
-    else:
-        hdr = bytes([3, (n >> 8) & 0xFF, n & 0xFF])
-    return hdr + payload + struct.pack(">H", crc16(payload)) + bytes([3])
-
-
-def recv_packet(sock: socket.socket, expected_cmd: int, timeout: float = 25.0) -> bytes:
-    sock.settimeout(timeout)
-    t_end = time.time() + timeout
-    buf = bytearray()
-    while time.time() < t_end:
-        try:
-            chunk = sock.recv(1024)
-            if not chunk:
-                break
-            buf.extend(chunk)
-        except TimeoutError:
-            break
-
-        # Scan buffer for valid VESC frame matching expected_cmd
-        i = 0
-        while i < len(buf):
-            st = buf[i]
-            if st == 2 and i + 5 <= len(buf):
-                plen = buf[i + 1]
-                flen = 2 + plen + 3
-                if i + flen <= len(buf):
-                    pl = bytes(buf[i + 2 : i + 2 + plen])
-                    crc_rx = struct.unpack_from(">H", buf, i + 2 + plen)[0]
-                    etx = buf[i + 2 + plen + 2]
-                    if etx == 3 and crc16(pl) == crc_rx:
-                        if len(pl) > 0 and pl[0] == expected_cmd:
-                            return pl
-                        i += flen
-                        continue
-            elif st == 3 and i + 6 <= len(buf):
-                plen = (buf[i + 1] << 8) | buf[i + 2]
-                flen = 3 + plen + 3
-                if 0 < plen <= 4096 and i + flen <= len(buf):
-                    pl = bytes(buf[i + 3 : i + 3 + plen])
-                    crc_rx = struct.unpack_from(">H", buf, i + 3 + plen)[0]
-                    etx = buf[i + 3 + plen + 2]
-                    if etx == 3 and crc16(pl) == crc_rx:
-                        if len(pl) > 0 and pl[0] == expected_cmd:
-                            return pl
-                        i += flen
-                        continue
-            i += 1
-    raise RuntimeError(f"Timeout waiting for cmd={expected_cmd}, rx_len={len(buf)} hex={buf[:64].hex()}")
-
-
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--host", default="10.209.102.203")
-    ap.add_argument("--port", type=int, default=65102)
+    ap.add_argument("--host", default=DEFAULT_HOST)
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--test-current", type=float, default=5.5, help="Safe openloop/hall detection current [A]")
     ap.add_argument("--rl-max-current", type=float, default=14.0, help="Temp l_current_max so R/L peak <= half (7.0A)")
     ap.add_argument("--duty", type=float, default=0.30)

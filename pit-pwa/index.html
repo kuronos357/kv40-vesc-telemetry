@@ -2,272 +2,350 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
 <title>KV-40 Pit Monitor</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <style>
 :root{
-  --bg:#0b0f14; --panel:#131a24; --border:#233042;
+  --bg:#0b0f14; --panel:#131a24; --panel2:#0f151e; --border:#233042;
   --text:#e6edf5; --muted:#7f93ad;
-  --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --accent:#38bdf8; --eva:#ff9800;
+  --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --accent:#38bdf8; --purple:#a78bfa; --eva:#ff9800;
 }
 *{box-sizing:border-box;margin:0;padding:0;}
-body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:10px;}
-header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin-bottom:10px;}
-.title{font-size:17px;font-weight:800;display:flex;align-items:center;gap:8px;}
-.dot{width:10px;height:10px;border-radius:50%;background:#475569;display:inline-block;}
+body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px;padding:10px;}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;}
+.brand{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:800;}
+.dot{width:10px;height:10px;border-radius:50%;background:#475569;display:inline-block;flex-shrink:0;}
 .dot.ok{background:var(--ok);box-shadow:0 0 8px var(--ok);}
 .dot.warn{background:var(--warn);box-shadow:0 0 8px var(--warn);}
 .dot.err{background:var(--err);box-shadow:0 0 8px var(--err);}
-.conn{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
-input{background:#0b0f14;border:1px solid var(--border);color:var(--text);padding:6px 10px;border-radius:6px;font-size:13px;width:290px;}
-button{background:#1b2838;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 12px;font-size:13px;font-weight:700;cursor:pointer;}
-button:hover{border-color:var(--accent);}
+.toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+input,select{background:#0b0f14;border:1px solid var(--border);color:var(--text);padding:5px 8px;border-radius:6px;font-size:12px;}
+button,.btn-lbl{display:inline-flex;align-items:center;gap:4px;background:#1b2838;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;}
+button:hover,.btn-lbl:hover{border-color:var(--accent);}
 button.primary{background:#0ea5e9;border-color:#38bdf8;color:#04111a;}
-.rider-bar{display:flex;flex-direction:column;gap:8px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:9px 12px;margin-bottom:10px;font-size:12px;}
-.rider-top{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;}
-.rider-links{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
-.rlink{display:inline-flex;align-items:center;gap:4px;background:#102536;color:var(--accent);border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:12px;font-weight:700;text-decoration:none;font-family:monospace;}
-.rlink:hover{border-color:var(--accent);}
-.rlink.ota{background:#1b2838;color:var(--warn);}
-.rider-ip-grp{display:flex;flex-wrap:wrap;gap:5px;align-items:center;}
-.rider-ip-grp input{width:140px;padding:5px 8px;font-size:12px;font-family:monospace;}
-.rider-ip-grp input#riderLabel{width:105px;font-family:inherit;}
-.dev-list{display:flex;flex-wrap:wrap;gap:6px;align-items:stretch;}
-.dev-card{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:6px 9px;font-family:monospace;font-size:11px;cursor:pointer;}
-.dev-card:hover,.dev-card.selected{border-color:var(--accent);background:#0f1c2b;}
-.dev-meta{display:flex;flex-direction:column;gap:2px;}
-.dev-head{display:flex;align-items:center;gap:5px;font-weight:800;font-size:12px;color:var(--text);}
-.dev-sub{color:var(--muted);font-size:10px;}
-.dev-chk{display:flex;flex-wrap:wrap;gap:3px;}
-.chk{padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;border:1px solid var(--border);background:#131a24;color:var(--muted);}
+button.active{border-color:var(--accent);color:var(--accent);background:#102536;}
+button.warn-btn{border-color:var(--warn);color:var(--warn);background:#24190a;}
+button.danger{background:#3b151a;border-color:#7f1d1d;color:#fecaca;}
+button:disabled{opacity:.45;cursor:not-allowed;}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}
+.badge{font-family:monospace;font-size:11px;padding:2px 7px;border-radius:99px;background:#102536;color:var(--accent);border:1px solid #1e4260;}
+
+.alert{display:none;background:rgba(239,68,68,.92);color:#fff;padding:7px 12px;border-radius:8px;font-weight:700;margin-bottom:8px;font-size:12px;}
+
+.summary-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:7px 12px;margin-bottom:8px;font-family:monospace;font-size:12px;}
+.sum-items{display:flex;flex-wrap:wrap;gap:12px;align-items:center;}
+.sum-item{color:var(--muted);}
+.sum-item b{color:var(--text);font-weight:800;}
+.scrub-banner{display:none;align-items:center;gap:8px;background:#102536;border:1px solid var(--accent);border-radius:7px;padding:3px 9px;font-size:11px;color:var(--accent);}
+.scrub-banner.on{display:inline-flex;}
+
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:10px;}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 10px;}
+.card .lbl{font-size:10.5px;color:var(--muted);font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:4px;}
+.card .val{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:23px;font-weight:900;margin-top:2px;color:var(--accent);line-height:1.1;}
+.card .val.eva{color:var(--eva);}
+.card .val small{font-size:12px;color:var(--muted);font-weight:600;}
+.card .sub{font-size:11px;color:var(--muted);margin-top:2px;font-family:monospace;}
+
+.box{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:8px;margin-bottom:10px;}
+.box-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;}
+.box h3{font-size:13px;color:var(--accent);display:flex;align-items:center;gap:8px;}
+
+.chart-ctrls{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+.ser-toggles{display:flex;flex-wrap:wrap;gap:8px;font-size:11px;font-family:monospace;color:var(--muted);align-items:center;}
+.ser-toggles label{display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;}
+.ser-sw{width:10px;height:3px;border-radius:2px;display:inline-block;}
+.chart-stage{position:relative;width:100%;background:#0b0f14;border:1px solid var(--border);border-radius:8px;overflow:hidden;touch-action:pan-y;}
+.chart-stage canvas{width:100%;display:block;cursor:crosshair;}
+#chPower{height:230px;}
+#chEff{height:185px;}
+.chart-tip{position:absolute;top:8px;left:56px;background:rgba(11,15,20,.9);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-family:monospace;font-size:11px;color:var(--text);pointer-events:none;display:none;z-index:10;}
+.h-scroller{width:100%;height:18px;overflow-x:auto;overflow-y:hidden;background:#0b0f14;border:1px solid var(--border);border-radius:6px;}
+.h-scroller-inner{height:1px;}
+.jump-chips{display:flex;flex-wrap:wrap;gap:5px;font-family:monospace;font-size:11px;align-items:center;}
+.jump-chip{background:#261014;color:#fca5a5;border:1px solid #7f1d1d;border-radius:6px;padding:2px 7px;cursor:pointer;font-weight:700;}
+.jump-chip:hover{border-color:var(--err);}
+
+.bottom-grid{display:grid;grid-template-columns:1.05fr 1.15fr;gap:10px;margin-bottom:10px;}
+@media(max-width:960px){.bottom-grid{grid-template-columns:1fr;}}
+#map{height:340px;border-radius:8px;overflow:hidden;background:#0d131c;}
+
+.sub-tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);padding-bottom:6px;}
+.sub-pane{display:none;flex-direction:column;gap:8px;}
+.sub-pane.active{display:flex;}
+.brk-trips{display:flex;flex-wrap:wrap;gap:5px;font-family:monospace;font-size:11px;}
+.brk-chip{display:inline-flex;align-items:center;gap:4px;background:#0b0f14;border:1px solid var(--border);border-radius:6px;padding:3px 7px;cursor:pointer;}
+.brk-chip input{width:auto;margin:0;}
+.brk-box{background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-family:monospace;font-size:11.5px;line-height:1.55;}
+.err-log-list{background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px;max-height:240px;overflow:auto;display:flex;flex-direction:column;gap:4px;font-family:monospace;font-size:11px;}
+.err-log-row{display:flex;gap:8px;align-items:baseline;padding:4px 7px;border-radius:5px;background:#131a24;border-left:3px solid var(--accent);cursor:pointer;}
+.err-log-row.warn{border-left-color:var(--warn);background:#1f190c;}
+.err-log-row.err{border-left-color:var(--err);background:#261116;}
+.lap-list{display:flex;flex-wrap:wrap;gap:6px;font-family:monospace;font-size:12px;}
+.lap-chip{background:#0b0f14;border:1px solid var(--border);border-radius:6px;padding:4px 8px;cursor:pointer;}
+
+/* 格納モーダル (遠隔OTA / 接続・Drive) */
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.76);display:none;align-items:center;justify-content:center;z-index:1000;padding:12px;}
+.modal.open{display:flex;}
+.m-box{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px;width:100%;max-width:680px;max-height:90vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;}
+.m-head{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:8px;}
+.m-head h2{font-size:14px;color:var(--accent);}
+.m-sec{background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;}
+.m-sec h4{font-size:12px;color:var(--muted);}
+.dev-list{display:flex;flex-wrap:wrap;gap:6px;}
+.dev-card{display:flex;flex-direction:column;gap:3px;background:#131a24;border:1px solid var(--border);border-radius:8px;padding:7px 9px;font-family:monospace;font-size:11px;cursor:pointer;min-width:190px;}
+.dev-card.selected{border-color:var(--accent);background:#0f1c2b;}
+.chk{padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;border:1px solid var(--border);background:#0b0f14;color:var(--muted);}
 .chk.ok{color:var(--ok);border-color:#1e4d2b;background:#0d2115;}
 .chk.err{color:var(--err);border-color:#5c1f24;background:#261014;}
 .chk.warn{color:var(--warn);border-color:#593e12;background:#24190a;}
-.dev-acts{display:flex;gap:4px;align-items:center;}
-.dev-acts a,.dev-acts button{padding:3px 7px;font-size:11px;border-radius:5px;text-decoration:none;font-weight:700;border:1px solid var(--border);background:#162231;color:var(--accent);cursor:pointer;}
-.dev-acts a.rider{color:var(--ok);}
-.dev-acts a.ota{color:var(--warn);}
-.dev-acts button.del{color:#fca5a5;border-color:#5c1f24;background:#261014;}
-.dev-empty{color:var(--muted);font-size:11px;font-family:monospace;}
-.ota-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px;}
-.ota-ctrl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
-.ota-ctrl select{background:#0b0f14;border:1px solid var(--border);color:var(--text);padding:5px 8px;border-radius:6px;font-size:12px;}
-.ota-ctrl input[type="text"]{width:230px;padding:5px 8px;font-size:12px;font-family:monospace;}
-.ota-ctrl input[type="file"]{width:210px;padding:3px 6px;font-size:11px;font-family:monospace;}
-.ota-st{font-family:monospace;font-size:11px;color:var(--muted);}
-.drive-bar{display:flex;flex-direction:column;gap:6px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px;}
-.drive-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;}
-.drive-ctrl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
-.drive-ctrl input{width:270px;padding:5px 8px;font-size:12px;font-family:monospace;}
-.drive-status{font-family:monospace;font-size:11px;color:var(--muted);display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
-.drive-status a{color:var(--accent);text-decoration:none;font-weight:700;}
-.drive-status a:hover{text-decoration:underline;}
-.drive-help{display:none;background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;line-height:1.6;color:var(--muted);}
-.drive-help code{background:#1b2838;color:var(--accent);padding:1px 5px;border-radius:4px;font-size:11px;}
-.brk-bar{display:flex;flex-direction:column;gap:6px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px;}
-.brk-panel{display:none;background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px 10px;gap:8px;flex-direction:column;}
-.brk-panel.open{display:flex;}
-.brk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:6px;}
-.brk-grid label{display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted);}
-.brk-grid input,.brk-grid select{width:100%;background:#131a24;border:1px solid var(--border);color:var(--text);padding:4px 7px;border-radius:5px;font-size:12px;font-family:monospace;}
-.brk-trips{display:flex;flex-wrap:wrap;gap:5px;font-family:monospace;font-size:11px;}
-.brk-chip{display:inline-flex;align-items:center;gap:4px;background:#131a24;border:1px solid var(--border);border-radius:6px;padding:3px 7px;cursor:pointer;}
-.brk-chip input{width:auto;margin:0;}
-button.danger{background:#3b151a;border-color:#7f1d1d;color:#fecaca;}
-button.danger:hover{border-color:var(--err);}
-button:disabled{opacity:.45;cursor:not-allowed;}
-.alert{display:none;background:rgba(239,68,68,.9);color:#fff;padding:8px 14px;border-radius:8px;font-weight:700;margin-bottom:10px;}
-
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px;}
-.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px 12px;}
-.card .lbl{font-size:11px;color:var(--muted);font-weight:700;text-transform:uppercase;}
-.card .val{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:26px;font-weight:900;margin-top:2px;color:var(--accent);}
-.card .val.eva{color:var(--eva);}
-.card .sub{font-size:11px;color:var(--muted);margin-top:2px;font-family:monospace;}
-
-.main{display:grid;grid-template-columns:1.1fr 1.3fr;gap:10px;margin-bottom:10px;}
-@media(max-width:900px){.main{grid-template-columns:1fr;}}
-.box{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:8px;}
-.box h3{font-size:13px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;}
-#map{height:340px;border-radius:8px;overflow:hidden;background:#0d131c;}
-.chart-wrap{position:relative;height:340px;}
-.eff-chart-wrap{position:relative;height:240px;}
-
-.laps{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;}
-.lap-list{display:flex;flex-wrap:wrap;gap:6px;font-family:monospace;font-size:12px;}
-.lap-chip{background:#0b0f14;border:1px solid var(--border);border-radius:6px;padding:4px 8px;}
-.err-log-list{background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px;max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:4px;font-family:monospace;font-size:11px;}
-.err-log-row{display:flex;gap:8px;align-items:baseline;padding:3px 6px;border-radius:5px;background:#131a24;border-left:3px solid var(--accent);}
-.err-log-row.warn{border-left-color:var(--warn);background:#1f190c;}
-.err-log-row.err{border-left-color:var(--err);background:#261116;}
+.drive-help{display:none;background:#131a24;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:11.5px;line-height:1.6;color:var(--muted);}
+.drive-help code{background:#1b2838;color:var(--accent);padding:1px 4px;border-radius:4px;}
 </style>
 </head>
 <body>
 <header>
-  <div class="title"><i id="wsDot" class="dot"></i>KV-40 Pit Monitor <span id="vehName" style="color:var(--muted);font-size:13px;">--</span></div>
-  <div class="conn">
-    <input id="workerUrl" placeholder="https://kv40-telemetry-worker.xxx.workers.dev">
-    <button class="primary" onclick="connectWorker()">接続</button>
-    <button onclick="copyShareLink()" title="Worker URLと認証キーを埋め込んだチーム専用リンク(#worker=...&key=...)をコピー">共有リンク</button>
-    <button onclick="toggleDemo()" id="btnDemo">デモ再生</button>
-    <select id="runSelect" style="background:#0b0f14;border:1px solid var(--border);color:var(--text);padding:6px 8px;border-radius:6px;font-size:12px;">
-      <option value="">全セッション</option>
+  <div class="brand">
+    <i id="wsDot" class="dot"></i>
+    <span>KV-40 Pit Analysis</span>
+    <span id="vehName" class="badge">LIVE</span>
+  </div>
+  <div class="toolbar">
+    <select id="vehicleFilter" onchange="onVehicleFilterChange(this.value)" title="監視・表示する機体">
+      <option value="">全機体</option>
     </select>
-    <button onclick="refreshRuns()">更新</button>
-    <button id="btnAutoFile" onclick="toggleAutoFile()" style="display:none;">実CSV自動追記: OFF</button>
-    <button onclick="exportCsv()">CSV出力(ML用)</button>
-    <select id="persistModeSelect" onchange="changePersistMode(this.value)" title="Cloudflare SQLite保存モード" style="background:#0b0f14;border:1px solid var(--border);color:var(--text);padding:6px 8px;border-radius:6px;font-size:12px;">
-      <option value="auto">DB保存: AUTO</option>
-      <option value="on">DB保存: ON</option>
-      <option value="off">DB保存: OFF</option>
+    <select id="runSelect" onchange="onSelectRun(this.value)" title="ライブ監視または過去セッションの全区間解析" style="max-width:290px;">
+      <option value="">📡 ライブ監視 (リアルタイム)</option>
     </select>
-    <span id="cloudQuotaBadge" style="font-size:11px;font-family:monospace;color:var(--accent);">DB: --/80k</span>
-    <span id="localBadge" style="font-size:11px;font-family:monospace;color:var(--ok);">LOCAL DB: 0</span>
+    <button onclick="refreshRuns()" title="セッション一覧を更新">更新</button>
+    <label class="btn-lbl" title="手元のCSVを開いて横スクロール・地図解析">CSV読込<input type="file" accept=".csv,text/csv" style="display:none" onchange="openLocalCsvForAnalysis(this.files)"></label>
+    <input id="exportMemo" type="text" placeholder="保存メモ(任意)" style="width:120px;" title="CSVファイル名に付与する任意メモ">
+    <button class="primary" onclick="exportCsv()">CSV保存</button>
+    <button id="btnOpenOta" onclick="openModal('otaModal')" title="インターネット経由の遠隔OTA更新">遠隔OTA</button>
+    <button onclick="openModal('connModal')" title="Worker接続・DB設定・Google Drive保存">接続・Drive</button>
   </div>
 </header>
 
-<div class="rider-bar">
-  <div class="rider-top">
-    <div class="rider-links">
-      <span style="color:var(--muted);font-weight:700;">機体選択 &amp; ローカル接続:</span>
-      <a class="rlink" href="http://192.168.4.1/" target="_blank" rel="noopener">AP共通 ライダーUI (192.168.4.1)</a>
-      <a class="rlink" href="http://kv40.local/" target="_blank" rel="noopener">mDNS (kv40.local)</a>
-      <button onclick="fetchCloudDevices()" title="オンライン機体一覧を再取得">機体更新</button>
-    </div>
-    <div class="rider-ip-grp">
-      <input id="riderLabel" type="text" placeholder="名称(任意)" autocomplete="off">
-      <input id="riderIp" type="text" placeholder="192.168.x.x" autocomplete="off">
-      <button class="primary" onclick="openRiderIp('/')">開発UI</button>
-      <button onclick="saveCurrentDeviceBookmark()" title="このIPを手動リストへ保存">+保存</button>
-    </div>
-  </div>
-  <div id="deviceList" class="dev-list">
-    <span class="dev-empty">オンライン機体を待機中（カードをクリックで監視対象を切替）</span>
-  </div>
-</div>
-
-<div class="ota-bar">
-  <div class="ota-ctrl">
-    <span style="color:var(--warn);font-weight:700;">遠隔OTA:</span>
-    <span id="otaSelectedBadge" style="font-size:12px;font-family:monospace;padding:3px 8px;border-radius:6px;background:#0b0f14;border:1px solid var(--border);color:var(--text);">上のカードで機体を選択</span>
-    <button class="primary" onclick="checkAndPromptFirmwareUpdate()" title="選択中機体のバージョンとGitHub最新を照合し、確認ポップアップ後にOTA実行">更新を確認</button>
-    <button class="danger" onclick="cancelRemoteOta()">取消</button>
-    <button onclick="toggleOtaAdvanced()" id="btnOtaAdv" title="バージョン指定送信や手元.bin直送信を表示">詳細 ▾</button>
-  </div>
-  <div id="otaAdvanced" class="ota-ctrl" style="display:none;margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);">
-    <select id="otaReleaseSelect" onchange="onSelectOtaRelease(this.value)" title="GitHub Releases の firmware.bin">
-      <option value="">Release選択</option>
-    </select>
-    <input id="otaBinUrl" type="text" placeholder="GitHub firmware.bin URL" autocomplete="off">
-    <button onclick="sendRemoteOta()">URL送信</button>
-    <input id="otaBinFile" type="file" accept=".bin,application/octet-stream" title="手元の firmware.bin を直接選択">
-    <button onclick="uploadDirectRemoteOta()">ファイル直送信</button>
-  </div>
-  <span id="otaRemoteStatus" class="ota-st">上のカードで機体を選択し、「更新を確認」→ OK の 2 タップで遠隔OTAを実行します</span>
-</div>
-
-<div class="drive-bar">
-  <div class="drive-row">
-    <div class="drive-ctrl">
-      <span style="color:var(--muted);font-weight:700;">Google Drive長期保存:</span>
-      <input id="gdriveClientId" type="text" placeholder="OAuth Client ID (xxx.apps.googleusercontent.com)" autocomplete="off">
-      <button id="btnGdriveAuth" onclick="connectGoogleDrive()">Google連携</button>
-      <button id="btnGdriveSignOut" onclick="disconnectGoogleDrive()" style="display:none;">解除</button>
-      <button id="btnGdriveSync" class="primary" onclick="syncSessionsToDrive()" disabled>差分をDriveへ保存</button>
-      <button id="btnDeleteRun" class="danger" onclick="deleteSelectedCloudRun()" title="選択中のセッションをCloudflare DBから個別削除">選択セッションをCloud削除</button>
-      <button onclick="toggleDriveHelp()" title="Google OAuth設定手順">?</button>
-    </div>
-    <div class="drive-status">
-      <span id="gdriveStatus">未連携（初回のみOAuth Client IDを入力して連携）</span>
-      <a id="gdriveFolderLink" href="#" target="_blank" rel="noopener" style="display:none;">Driveフォルダを開く</a>
-    </div>
-  </div>
-  <div id="gdriveHelp" class="drive-help">
-    <b>Googleアカウント連携の初回設定（無料・約3分）:</b><br>
-    1. Google Cloud Console の「APIとサービス」で <b>Google Drive API</b> を有効化し、OAuth同意画面（外部・テストモード）に自分のGmailをテストユーザー追加します。<br>
-    2. 「認証情報 → OAuthクライアントID作成 → ウェブアプリケーション」で、承認済みJavaScript生成元に <code id="gdriveOriginHint"></code> を登録します。<br>
-    3. 発行されたクライアントIDを上欄へ貼り付けて「Google連携」を押すと、自分のGoogleドライブの <code>KV40_Telemetry</code> フォルダへ未保存・更新セッションのみ差分保存できます（<code>drive.file</code> 最小権限）。
-  </div>
-</div>
-
-<div class="brk-bar">
-  <div class="drive-row">
-    <div class="drive-ctrl">
-      <span style="color:var(--warn);font-weight:700;">ブレーカ自動学習 &amp; 保護 (CP30-BA):</span>
-      <button class="primary" onclick="runPitBreakerLearn('selected')">選択ラン学習</button>
-      <button onclick="runPitBreakerLearn('all')">全クラウド/ローカル学習</button>
-      <label style="display:inline-flex;align-items:center;background:#1b2838;border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:12px;font-weight:700;cursor:pointer;">CSV学習<input type="file" accept=".csv,text/csv" multiple style="display:none" onchange="runPitBreakerLearnCsv(this.files)"></label>
-      <button onclick="toggleBrkPanel()">係数・安全率・機体反映 ▾</button>
-    </div>
-    <span id="pitBrkSummary" style="font-family:monospace;font-size:11px;color:var(--accent);">τ=20s / θ_trip=760 / 発動=95% (12A許容 6.1s)</span>
-  </div>
-  <div id="pitBrkPanel" class="brk-panel">
-    <div class="brk-grid">
-      <label>自動制限アシスト<select id="pBrkMode" onchange="savePitBrkParams()"><option value="0">OFF (表示・学習ログのみ)</option><option value="1">ON (設定位置で自動制限)</option></select></label>
-      <label>発動位置 / 安全率 [<b id="pBrkSafeLbl">95</b>%] (50〜125%)<input id="pBrkSafe" type="range" min="50" max="125" step="1" value="95" oninput="savePitBrkParams()"></label>
-      <label>不動作 I_hold [A]<input id="pBrkHold" type="number" min="2" max="15" step="0.1" value="5.0" onchange="savePitBrkParams()"></label>
-      <label>戻り時定数 τ [s]<input id="pBrkTau" type="number" min="3" max="180" step="1" value="20" onchange="savePitBrkParams()"></label>
-      <label>遮断しきい値 θ_trip<input id="pBrkTrip" type="number" min="50" max="5000" step="10" value="760" onchange="savePitBrkParams()"></label>
-    </div>
-    <div id="pitBrkPreview" style="font-family:monospace;font-size:11px;color:var(--ok);">--</div>
-    <div id="pitBrkTrips" class="brk-trips"></div>
-    <div class="drive-row">
-      <span id="pitBrkStatus" style="font-family:monospace;font-size:11px;color:var(--muted);">学習後に誤検出イベントを外して「機体へ即時反映」を押すと、選択中の機体IPのNVSへ保存します。</span>
-      <button class="primary" onclick="pushBreakerToDevice()">選択機体へ即時反映 (NVS保存)</button>
-    </div>
-  </div>
-</div>
-
 <div id="alertBox" class="alert"></div>
 
-<div class="cards">
-  <div class="card"><div class="lbl">速度 (Wheel / GPS)</div><div class="val"><span id="cSpd">0.0</span> <small>km/h</small></div><div class="sub">GPS: <span id="cGspd">0.0</span> km/h</div></div>
-  <div class="card"><div class="lbl">バッテリー電圧 / 残量</div><div class="val"><span id="cVb">0.0</span> <small>V</small></div><div class="sub">SOC: <span id="cSoc">100</span>%</div></div>
-  <div class="card"><div class="lbl">バッテリー電流 / 電力</div><div class="val"><span id="cIb">0.0</span> <small>A</small></div><div class="sub">PWR: <span id="cPwr">0</span> W</div></div>
-  <div class="card"><div class="lbl">モーター電流 / 電圧</div><div class="val"><span id="cIm">0.0</span> <small>A</small></div><div class="sub">Vmot: <span id="cVm">0.0</span> V (D:<span id="cDuty">0</span>%)</div></div>
-  <div class="card"><div class="lbl" style="display:flex;justify-content:space-between;align-items:center;gap:4px;"><span>システム効率</span><label style="font-size:10px;font-weight:600;display:inline-flex;align-items:center;gap:2px;text-transform:none;color:var(--muted);">R<input id="rpackInput" type="number" min="0.05" max="10" step="0.05" value="1.30" title="40S1P総内部抵抗 [Ω]" style="width:52px;padding:1px 4px;font-size:11px;font-family:monospace;">Ω</label></div><div class="val"><span id="cSysEff">--</span> <small>%</small></div><div class="sub">ESC+M: <span id="cEmEff">--</span>% | 軸: <span id="cPmech">0</span> W</div></div>
-  <div class="card"><div class="lbl">総消費電力量</div><div class="val eva"><span id="cWh">0.00</span> <small>Wh</small></div><div class="sub">Ah: <span id="cAh">0.000</span> Ah</div></div>
-  <div class="card"><div class="lbl">走行距離 / 電費</div><div class="val eva"><span id="cDist">0.00</span> <small>km</small></div><div class="sub">EFF: <span id="cEff">--</span> Wh/km</div></div>
-  <div class="card"><div class="lbl">ESC温度 / Fault</div><div class="val"><span id="cTf">0.0</span> <small>℃</small></div><div class="sub">FAULT: <span id="cFlt">0</span> | SAT: <span id="cSat">0</span></div></div>
-  <div class="card"><div class="lbl">ブレーカ負荷 (CP30-BA)</div><div class="val"><span id="cBrk">0</span> <small>%</small></div><div class="sub">発動: <span id="cBrkS">95</span>% | θ: <span id="cBrkT">0</span></div></div>
+<div class="summary-bar">
+  <div class="sum-items">
+    <span class="sum-item">点数 <b id="sCount">0</b></span>
+    <span class="sum-item">距離 <b id="sDist">0.00</b> km</span>
+    <span class="sum-item">消費 <b id="sWh">0.00</b> Wh</span>
+    <span class="sum-item">電費 <b id="sEff">--</b> Wh/km</span>
+    <span class="sum-item">最高速 <b id="sMaxSpd">0.0</b> km/h (GPS <b id="sMaxGspd">0.0</b>)</span>
+    <span class="sum-item">効率中央 <b id="sMedEta">--</b>%</span>
+    <span class="sum-item">R_pack
+      <input id="rpackInput" type="number" min="0.05" max="10" step="0.05" value="1.30" style="width:58px;padding:1px 4px;font-family:monospace;" title="システム効率計算に使う総内部抵抗 [Ω]">Ω
+      <span id="sRpackEst" style="color:var(--accent)"></span>
+    </span>
+    <span class="sum-item">遮断 <b id="sTrips" style="color:var(--ok)">0</b>回</span>
+  </div>
+  <div id="scrubBanner" class="scrub-banner">
+    <span id="scrubLabel">スクラブ中</span>
+    <button onclick="clearScrub()" style="padding:2px 7px;font-size:11px;">最新へ戻る</button>
+  </div>
 </div>
 
-<div class="main">
-  <div class="box">
-    <h3><span>Track Map (GPS軌跡)</span><label style="font-size:12px;"><input type="checkbox" id="chkFollow" checked style="width:auto;"> 自動追従</label></h3>
+<div class="cards">
+  <div class="card"><div class="lbl"><span>速度 (Wheel / GPS)</span></div><div class="val"><span id="cSpd">0.0</span> <small>km/h</small></div><div class="sub">GPS: <span id="cGspd">0.0</span> km/h | SAT:<span id="cSat">0</span></div></div>
+  <div class="card"><div class="lbl"><span>電池電圧 / SOC</span></div><div class="val"><span id="cVb">0.0</span> <small>V</small></div><div class="sub">SOC: <span id="cSoc">100</span>%</div></div>
+  <div class="card"><div class="lbl"><span>電池電流 / 電力</span></div><div class="val"><span id="cIb">0.0</span> <small>A</small></div><div class="sub">PWR: <span id="cPwr">0</span> W</div></div>
+  <div class="card"><div class="lbl"><span>モーター電流 / Duty</span></div><div class="val"><span id="cIm">0.0</span> <small>A</small></div><div class="sub">Vm: <span id="cVm">0.0</span> V | D:<span id="cDuty">0</span>%</div></div>
+  <div class="card"><div class="lbl"><span>システム効率</span></div><div class="val"><span id="cSysEff">--</span> <small>%</small></div><div class="sub">ESC+M: <span id="cEmEff">--</span>% | 軸:<span id="cPmech">0</span>W</div></div>
+  <div class="card"><div class="lbl"><span>積算消費 / 距離</span></div><div class="val eva"><span id="cWh">0.00</span> <small>Wh</small></div><div class="sub"><span id="cDist">0.00</span> km | <span id="cAh">0.000</span> Ah</div></div>
+  <div class="card"><div class="lbl"><span>ESC温度 / Fault</span></div><div class="val"><span id="cTf">0.0</span> <small>℃</small></div><div class="sub">FLT:<span id="cFlt">0</span> | THR:<span id="cThr">0</span>%</div></div>
+  <div class="card"><div class="lbl"><span>ブレーカ負荷 (CP30-BA)</span></div><div class="val"><span id="cBrk">0</span> <small>%</small></div><div class="sub">θ:<span id="cBrkT">0</span> / <span id="cBrkRef">760</span> A²s</div></div>
+</div>
+
+<!-- 同期2段 横スクロール＆ズーム解析グラフ -->
+<div class="box">
+  <div class="box-head">
+    <h3><span>時系列グラフ（横スクロール・ズーム・クリックで地図連動）</span><span id="cRangeLabel" class="mono" style="font-size:11px;color:var(--muted);">--</span></h3>
+    <div class="chart-ctrls">
+      <button onclick="setChartWindowSec(30)" id="win30">30s</button>
+      <button onclick="setChartWindowSec(120)" id="win120" class="active">2m</button>
+      <button onclick="setChartWindowSec(600)" id="win600">10m</button>
+      <button onclick="setChartWindowSec(0)" id="win0">全区間</button>
+      <button onclick="zoomChart(0.5)" title="時間軸を拡大">+</button>
+      <button onclick="zoomChart(2.0)" title="時間軸を縮小">-</button>
+      <label style="font-size:11px;display:inline-flex;align-items:center;gap:4px;color:var(--muted);"><input type="checkbox" id="chkLiveTail" checked style="width:auto;">最新追従</label>
+    </div>
+  </div>
+  <div class="ser-toggles">
+    <span>上段:</span>
+    <label><input type="checkbox" checked onchange="toggleSeries('spd',this.checked)"><i class="ser-sw" style="background:#38bdf8"></i>Speed[km/h]</label>
+    <label><input type="checkbox" checked onchange="toggleSeries('vb',this.checked)"><i class="ser-sw" style="background:#f59e0b"></i>Vbat[V]</label>
+    <label><input type="checkbox" checked onchange="toggleSeries('ib',this.checked)"><i class="ser-sw" style="background:#22c55e"></i>Ibat[A]</label>
+    <label><input type="checkbox" checked onchange="toggleSeries('im',this.checked)"><i class="ser-sw" style="background:#a78bfa"></i>Imot[A]</label>
+    <span style="margin-left:8px;">下段:</span>
+    <label><input type="checkbox" checked onchange="toggleSeries('sysEff',this.checked)"><i class="ser-sw" style="background:#a78bfa"></i>SysEff[%]</label>
+    <label><input type="checkbox" checked onchange="toggleSeries('emEff',this.checked)"><i class="ser-sw" style="background:#22c55e"></i>ESC+M[%]</label>
+    <label><input type="checkbox" checked onchange="toggleSeries('brk',this.checked)"><i class="ser-sw" style="background:#ef4444"></i>Breaker[%]</label>
+    <label><input type="checkbox" onchange="toggleSeries('tf',this.checked)"><i class="ser-sw" style="background:#f97316"></i>FET[℃]</label>
+  </div>
+  <div class="chart-stage" id="chartStage">
+    <div id="chartTip" class="chart-tip"></div>
+    <canvas id="chPower"></canvas>
+    <canvas id="chEff" style="border-top:1px solid #1b2636;"></canvas>
+  </div>
+  <div id="chartScroller" class="h-scroller" title="横スクロールで時間移動">
+    <div id="chartScrollerInner" class="h-scroller-inner"></div>
+  </div>
+  <div id="tripJumpBar" class="jump-chips" style="display:none;"></div>
+</div>
+
+<!-- 下段: GPS軌跡地図 & 解析タブ -->
+<div class="bottom-grid">
+  <div class="box" style="margin-bottom:0;">
+    <div class="box-head">
+      <h3><span>Track Map (GPS軌跡・遮断地点)</span></h3>
+      <label style="font-size:11.5px;color:var(--muted);display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" id="chkFollow" checked style="width:auto;">自動追従</label>
+    </div>
     <div id="map"></div>
   </div>
-  <div class="box">
-    <h3><span>Live Graphs (5Hz)</span><span id="cCount" style="font-family:monospace;">0 samples</span></h3>
-    <div class="chart-wrap"><canvas id="chart"></canvas></div>
+
+  <div class="box" style="margin-bottom:0;">
+    <div class="sub-tabs">
+      <button class="active" data-sub="brk" onclick="switchSubTab('brk')">ブレーカ・R_pack解析</button>
+      <button data-sub="ev" onclick="switchSubTab('ev')">異常・イベント履歴</button>
+      <button data-sub="lap" onclick="switchSubTab('lap')">ラップ計測</button>
+    </div>
+
+    <!-- サブタブ1: 純粋ブレーカー解析 -->
+    <div id="sub-brk" class="sub-pane active">
+      <div class="toolbar">
+        <button class="primary" onclick="runPitBreakerLearn('current')">表示中ランを解析</button>
+        <button onclick="runPitBreakerLearn('all')">全クラウド/ローカル学習</button>
+        <label class="btn-lbl">複数CSV学習<input type="file" accept=".csv,text/csv" multiple style="display:none" onchange="runPitBreakerLearnCsv(this.files)"></label>
+        <button onclick="copyBreakerCoefficients()">係数をコピー</button>
+      </div>
+      <div class="brk-box">
+        <div id="pitBrkSummary" style="color:var(--accent);font-weight:700;">モデル基準: I_hold=5.0A / τ=20s / θ_trip=760 A²s</div>
+        <div id="pitBrkPreview" style="color:var(--ok);margin-top:3px;">--</div>
+        <div id="pitBrkStatus" style="color:var(--muted);margin-top:3px;">ランを読み込むと遮断イベントと R_pack を自動同定します（誤検出は下チェックで除外可）。</div>
+      </div>
+      <div id="pitBrkTrips" class="brk-trips"></div>
+    </div>
+
+    <!-- サブタブ2: 異常・イベント履歴 -->
+    <div id="sub-ev" class="sub-pane">
+      <div class="box-head">
+        <span class="mono" style="font-size:11px;color:var(--muted);">行をクリックするとグラフ＆地図がその時刻へ移動します</span>
+        <button onclick="clearPitAlertHistory()" style="padding:3px 8px;font-size:11px;">クリア</button>
+      </div>
+      <div id="pitErrLog" class="err-log-list"><span style="color:var(--muted);">異常・警告イベントはまだありません</span></div>
+    </div>
+
+    <!-- サブタブ3: ラップ計測 -->
+    <div id="sub-lap" class="sub-pane">
+      <div class="toolbar">
+        <button class="primary" onclick="markLap()">ラップ記録</button>
+        <button onclick="clearLaps()">消去</button>
+        <span class="mono" style="font-size:12px;">BEST: <b id="lapBest">--:--.--</b> | AVG: <b id="lapAvg">--:--.--</b></span>
+      </div>
+      <div id="lapList" class="lap-list"></div>
+    </div>
   </div>
 </div>
 
-<div class="box" style="margin-bottom:10px;">
-  <h3><span>System Efficiency (システム効率 / ESC+M 効率 [%])</span><span id="cSysEta" style="font-family:monospace;color:var(--ok);">SYS --% | ESC+M --%</span></h3>
-  <div class="eff-chart-wrap"><canvas id="effChart"></canvas></div>
-</div>
-
-<div class="box laps" style="margin-bottom:10px;">
-  <div style="display:flex;gap:8px;align-items:center;">
-    <button class="primary" onclick="markLap()">ラップ計測</button>
-    <button onclick="clearLaps()">ラップ消去</button>
-    <span style="font-size:13px;font-family:monospace;">BEST: <b id="lapBest">--:--.--</b> | AVG: <b id="lapAvg">--:--.--</b></span>
+<!-- 格納モーダル1: 遠隔OTA (物理的に必要なインターネット経由保守) -->
+<div id="otaModal" class="modal" onclick="if(event.target===this)closeModal('otaModal')">
+  <div class="m-box">
+    <div class="m-head">
+      <h2>インターネット遠隔OTA（停車中自動実行・失敗時ロールバック）</h2>
+      <button onclick="closeModal('otaModal')">閉じる</button>
+    </div>
+    <div class="m-sec">
+      <div class="box-head">
+        <h4>1. 対象機体を選択</h4>
+        <button onclick="fetchCloudDevices()">機体一覧更新</button>
+      </div>
+      <div id="otaDeviceList" class="dev-list"><span class="mono" style="color:var(--muted);font-size:11px;">オンライン機体を取得中...</span></div>
+    </div>
+    <div class="m-sec">
+      <h4>2. ファームウェア更新を実行</h4>
+      <div class="toolbar">
+        <span id="otaSelectedBadge" class="badge">機体未選択</span>
+        <button class="primary" onclick="checkAndPromptFirmwareUpdate()">GitHub最新を確認して更新</button>
+        <button class="danger" onclick="cancelRemoteOta()">予約取消</button>
+        <button onclick="toggleOtaAdvanced()" id="btnOtaAdv">詳細 ▾</button>
+      </div>
+      <div id="otaAdvanced" style="display:none;flex-direction:column;gap:6px;padding-top:6px;border-top:1px dashed var(--border);">
+        <div class="toolbar">
+          <select id="otaReleaseSelect" onchange="onSelectOtaRelease(this.value)"><option value="">GitHub Release選択</option></select>
+          <input id="otaBinUrl" type="text" placeholder="GitHub firmware.bin URL" style="flex:1;min-width:200px;">
+          <button onclick="sendRemoteOta()">URL送信</button>
+        </div>
+        <div class="toolbar">
+          <input id="otaBinFile" type="file" accept=".bin,application/octet-stream" style="flex:1;">
+          <button onclick="uploadDirectRemoteOta()">手元 .bin 直送信</button>
+        </div>
+      </div>
+      <div id="otaRemoteStatus" class="mono" style="font-size:11px;color:var(--muted);">機体を選択し「GitHub最新を確認して更新」で2タップ実行します</div>
+    </div>
   </div>
-  <div id="lapList" class="lap-list"></div>
 </div>
 
-<div class="box">
-  <h3><span>エラー・警告履歴（ポップアップ消失後も保持）</span><button onclick="clearPitAlertHistory()" style="padding:3px 9px;font-size:11px;">履歴クリア</button></h3>
-  <div id="pitErrLog" class="err-log-list"><span style="color:var(--muted);">エラー・警告の発生履歴はまだありません</span></div>
+<!-- 格納モーダル2: Worker接続・クラウドDB・Google Drive -->
+<div id="connModal" class="modal" onclick="if(event.target===this)closeModal('connModal')">
+  <div class="m-box">
+    <div class="m-head">
+      <h2>Worker接続・クラウドDB・Google Drive</h2>
+      <button onclick="closeModal('connModal')">閉じる</button>
+    </div>
+    <div class="m-sec">
+      <h4>Cloudflare Worker 接続</h4>
+      <div class="toolbar">
+        <input id="workerUrl" placeholder="https://kv40-telemetry-worker.xxx.workers.dev" style="flex:1;min-width:240px;">
+        <button class="primary" onclick="connectWorker()">接続</button>
+        <button onclick="copyShareLink()">共有リンクコピー</button>
+      </div>
+      <div class="toolbar">
+        <select id="persistModeSelect" onchange="changePersistMode(this.value)">
+          <option value="auto">DB保存: AUTO</option>
+          <option value="on">DB保存: ON</option>
+          <option value="off">DB保存: OFF</option>
+        </select>
+        <span id="cloudQuotaBadge" class="mono" style="font-size:11px;color:var(--accent);">DB: --/80k</span>
+        <span id="localBadge" class="mono" style="font-size:11px;color:var(--ok);">LOCAL DB: 0</span>
+        <button id="btnAutoFile" onclick="toggleAutoFile()" style="display:none;">実CSV自動追記: OFF</button>
+        <button class="danger" onclick="deleteSelectedCloudRun()">選択セッションをCloud削除</button>
+      </div>
+    </div>
+    <div class="m-sec">
+      <div class="box-head">
+        <h4>Google Drive 長期保存（差分自動バックアップ）</h4>
+        <button onclick="toggleDriveHelp()">設定手順 ?</button>
+      </div>
+      <div class="toolbar">
+        <input id="gdriveClientId" type="text" placeholder="OAuth Client ID (xxx.apps.googleusercontent.com)" style="flex:1;min-width:220px;">
+        <button id="btnGdriveAuth" onclick="connectGoogleDrive()">Google連携</button>
+        <button id="btnGdriveSignOut" onclick="disconnectGoogleDrive()" style="display:none;">解除</button>
+        <button id="btnGdriveSync" class="primary" onclick="syncSessionsToDrive()" disabled>差分をDriveへ保存</button>
+      </div>
+      <div class="mono" style="font-size:11px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <span id="gdriveStatus" style="color:var(--muted);">未連携</span>
+        <a id="gdriveFolderLink" href="#" target="_blank" rel="noopener" style="display:none;color:var(--accent);font-weight:700;">Driveフォルダを開く</a>
+      </div>
+      <div id="gdriveHelp" class="drive-help">
+        1. Google Cloud Console で <b>Google Drive API</b> を有効化し、OAuth同意画面へテストユーザーを追加。<br>
+        2. ウェブアプリケーション用 OAuthクライアントID の承認済みJavaScript生成元に <code id="gdriveOriginHint"></code> を登録。<br>
+        3. 発行されたクライアントIDを上欄へ入力して連携すると <code>KV40_Telemetry</code> フォルダへ差分保存されます。
+      </div>
+    </div>
+  </div>
 </div>
 
 <script src="./app.js"></script>

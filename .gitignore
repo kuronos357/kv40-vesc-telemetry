@@ -5,9 +5,15 @@ firmware/include/secrets.h
 
 # Cloudflare / Node
 node_modules/
+.wrangler/
 telemetry-worker/.wrangler/
 telemetry-worker/.dev.vars
 telemetry-worker/dist/
+
+# Local notes / competition PDFs / one-off VESC logs
+project_state.json
+docs/rules_2026/
+vesc_configs/
 
 # Python
 __pycache__/

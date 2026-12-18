@@ -12,6 +12,8 @@ static const char HUD_HTML[] PROGMEM = R"rawliteral(
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="KV-40 HUD">
+<meta name="theme-color" content="#0b0f14">
 <link rel="icon" type="image/png" href="/icon-rider.png">
 <link rel="apple-touch-icon" href="/icon-rider.png">
 <link rel="manifest" href="/manifest.json">
@@ -25,7 +27,7 @@ static const char HUD_HTML[] PROGMEM = R"rawliteral(
 *{box-sizing:border-box;margin:0;padding:0;user-select:none;-webkit-user-select:none;}
 input,select,textarea{user-select:text;-webkit-user-select:text;}
 html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow:hidden;touch-action:manipulation;}
-#appRoot{position:fixed;left:50%;top:50%;width:100vw;height:100vh;--rw:800px;--rh:480px;transform:translate(-50%,-50%);background:var(--bg);overflow:hidden;}
+#appRoot{position:fixed;left:50%;top:50%;width:100vw;height:100vh;--rh:480px;transform:translate(-50%,-50%);background:var(--bg);overflow:hidden;}
 .wrap{display:grid;grid-template-columns:42% minmax(0,1fr);width:100%;height:100%;gap:6px;padding:6px;}
 .left{display:flex;flex-direction:column;gap:6px;min-height:0;min-width:0;overflow:hidden;}
 .cam-box{position:relative;flex:1;min-height:0;background:#000;border:1px solid var(--border);border-radius:10px;overflow:hidden;display:flex;align-items:center;justify-content:center;}
@@ -57,7 +59,6 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
 .btn:active{opacity:.7;}
 .btn.active{border-color:var(--accent);color:var(--accent);background:#102536;}
 .btn.grd-on{border-color:var(--ok);color:var(--ok);background:#0d2115;}
-.btn.lrn-on{border-color:var(--warn);color:var(--warn);background:#24190a;}
 .btn.cut-on{background:var(--err);border-color:#ff7b7b;color:#fff;}
 
 .right{display:grid;grid-template-rows:minmax(0,45%) minmax(0,1fr) auto;gap:6px;min-height:0;min-width:0;overflow:hidden;}
@@ -72,6 +73,7 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
 .g-unit{font-size:clamp(8px,calc(var(--rh) * 0.022),10px);color:var(--muted);}
 .g-lbl{font-size:clamp(9px,calc(var(--rh) * 0.024),11px);color:var(--muted);font-weight:700;line-height:1.1;flex-shrink:0;}
 .g-sub{font-size:clamp(9px,calc(var(--rh) * 0.023),10.5px);font-family:monospace;color:var(--warn);line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;flex-shrink:0;}
+.g-brk-adj{display:inline-flex;align-items:center;gap:3px;font-size:clamp(9px,calc(var(--rh) * 0.023),10.5px);font-family:monospace;color:var(--text);flex-shrink:0;}
 
 .big-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:6px;min-height:0;min-width:0;}
 .big-card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:5px 9px;display:flex;flex-direction:column;justify-content:space-between;min-height:0;min-width:0;overflow:hidden;}
@@ -81,10 +83,7 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
 .big-sub{font-size:clamp(9.5px,calc(var(--rh) * 0.024),11px);color:var(--text);font-family:monospace;opacity:.88;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .thr-bar{position:relative;height:6px;background:#0b0f14;border:1px solid var(--border);border-radius:4px;overflow:hidden;margin:1px 0;flex-shrink:0;}
 .thr-fill{height:100%;width:0%;background:var(--ok);transition:width .1s linear,background .15s;}
-.brk-mark{position:absolute;top:0;bottom:0;width:2px;background:#e6edf5;left:95%;opacity:.85;pointer-events:none;}
-.brk-row{display:flex;align-items:center;justify-content:space-between;gap:4px;}
-.brk-adj{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;}
-.brk-btn{background:#0b0f14;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:1px 6px;font-size:11px;font-weight:800;cursor:pointer;line-height:1.2;touch-action:manipulation;}
+.brk-btn{background:#0b0f14;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:1px 6px;font-size:10.5px;font-weight:800;cursor:pointer;line-height:1.2;touch-action:manipulation;}
 .brk-btn:active{border-color:var(--accent);color:var(--accent);}
 
 .status-bar{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:4px 8px;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;font-family:monospace;min-height:0;min-width:0;overflow:hidden;}
@@ -117,7 +116,6 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
       <div id="camTag" class="cam-tag">REAR 130°</div>
       <div class="cam-btns">
         <button id="camRotBtn" class="cam-qbtn" onclick="cycleCamRot()" title="カメラ映像を90°回転">↻0°</button>
-        <button id="camQBtn" class="cam-qbtn" onclick="cycleCamQ()">Q: AUTO</button>
       </div>
     </div>
     <div class="ctrl-bar">
@@ -141,11 +139,11 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
       </div>
       <div class="g-card">
         <div class="g-ring">
-          <svg viewBox="0 0 120 120"><circle class="g-bg" cx="60" cy="60" r="48"/><circle id="arcPwr" class="g-fg" cx="60" cy="60" r="48" stroke-dasharray="301.6" stroke-dashoffset="301.6"/></svg>
-          <div class="g-val"><div id="vPwr" class="g-num">0</div><div class="g-unit">W</div></div>
+          <svg viewBox="0 0 120 120"><circle class="g-bg" cx="60" cy="60" r="48"/><circle id="arcBrk" class="g-fg" cx="60" cy="60" r="48" stroke-dasharray="301.6" stroke-dashoffset="301.6"/></svg>
+          <div class="g-val"><div id="vBrk" class="g-num" style="color:var(--ok)">0</div><div class="g-unit">%</div></div>
         </div>
-        <div class="g-lbl">POWER</div>
-        <div id="vDPwr" class="g-sub">Δ0W/s</div>
+        <div class="g-lbl">BREAKER</div>
+        <div class="g-brk-adj"><button type="button" class="brk-btn" onclick="stepBrkSafe(-5)">-</button><b id="vBrkS">95</b>%<button type="button" class="brk-btn" onclick="stepBrkSafe(5)">+</button></div>
       </div>
       <div class="g-card">
         <div class="g-ring">
@@ -182,11 +180,10 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
         <div class="big-sub">TIME: <b id="vClock">--:--:--</b></div>
       </div>
       <div class="big-card">
-        <div class="big-head"><span>ESC / BRK</span><span id="vThr" style="color:var(--accent)">THR 0%</span></div>
-        <div class="big-num"><b id="vTemp">0.0</b><span>℃</span></div>
+        <div class="big-head"><span>POWER / ESC</span><span id="vThr" style="color:var(--accent)">THR 0%</span></div>
+        <div class="big-num"><b id="vPwr">0</b><span>W</span></div>
         <div class="thr-bar" title="スロットル開度"><div id="thrFill" class="thr-fill"></div></div>
-        <div class="thr-bar" title="ブレーカ負荷 (白線=自動制限発動位置)"><div id="brkFill" class="thr-fill"></div><div id="brkMark" class="brk-mark"></div></div>
-        <div class="big-sub brk-row"><span>BRK <b id="vBrk" style="color:var(--ok)">0%</b> | F:<b id="vFault">0</b></span><span class="brk-adj"><button type="button" class="brk-btn" onclick="stepBrkSafe(-5)">-</button><b id="vBrkS">95</b>%<button type="button" class="brk-btn" onclick="stepBrkSafe(5)">+</button></span></div>
+        <div class="big-sub"><span id="vDPwr">Δ0W/s</span> | <b id="vTemp">0.0</b>℃ | F:<b id="vFault">0</b></div>
       </div>
     </div>
 
@@ -235,9 +232,9 @@ html,body{width:100%;height:100%;background:var(--bg);color:var(--text);font-fam
 <script>
 const C = 301.6;
 const MODES = ['ECO', 'NORM', 'FULL'];
-const CAM_MODES = ['AUTO', 'HIGH', 'LITE', 'MAN'];
+const CAM_MODES = ['AUTO', 'HIGH', 'LITE'];
 const ROT_LABELS = ['AUTO', '0°', '90°', '180°', '270°'];
-let ws = null, camOn = true, camFallback = false, camTimer = null, mode = 0, brkOn = false, brkSafePct = 95, camMode = 0, cloudMode = 0, cut = false, startMs = Date.now(), lowVoltWarn = 42.0, highVoltWarn = 56.5;
+let ws = null, camOn = true, camFallback = false, camTimer = null, mode = 0, brkOn = false, brkSafePct = 95, camMode = 0, cut = false, startMs = Date.now(), lowVoltWarn = 42.0, highVoltWarn = 56.5;
 let rotMode = 0, rotLocalOverridden = false, camRot = 0;
 try {
   const savedRot = localStorage.getItem('kv40_rot');
@@ -291,7 +288,6 @@ function applyRotation(){
   const rh = swap ? W : H;
   root.style.width  = rw + 'px';
   root.style.height = rh + 'px';
-  root.style.setProperty('--rw', rw + 'px');
   root.style.setProperty('--rh', rh + 'px');
   root.classList.toggle('tight-h', rh < 440 && (rw / Math.max(1, rh)) > 1.45);
   root.style.transform = deg === 0 ? 'translate(-50%,-50%)' : ('translate(-50%,-50%) rotate(' + deg + 'deg)');
@@ -363,15 +359,8 @@ function toggleBrkMode(){
 function stepBrkSafe(delta){
   brkSafePct = Math.max(50, Math.min(125, Math.round(brkSafePct + delta)));
   const vs = document.getElementById('vBrkS');
-  const bm = document.getElementById('brkMark');
   if(vs) vs.textContent = String(brkSafePct);
-  if(bm) bm.style.left = Math.min(100, brkSafePct) + '%';
   sendCmd({cmd:'brk_safety', val:brkSafePct / 100.0});
-}
-function cycleCamQ(){
-  camMode = (camMode + 1) % 3;
-  document.getElementById('camQBtn').textContent = 'Q: ' + CAM_MODES[camMode];
-  sendCmd({cmd:'cam_mode', val:camMode});
 }
 function toggleCut(){ cut = !cut; sendCmd({cmd:'cut', val:cut ? 1 : 0}); }
 function resetTrip(){ startMs = Date.now(); sendCmd({cmd:'reset_trip'}); }
@@ -499,7 +488,6 @@ function connectWs(){
 
     document.getElementById('vPwr').textContent = Math.round(d.pwr);
     document.getElementById('vDPwr').textContent = 'Δ' + (d.dpwr>=0?'+':'') + Math.round(d.dpwr) + 'W/s';
-    setArc('arcPwr', d.pwr, 600, d.pwr > 400 ? '#f59e0b' : '#22c55e');
 
     if(d.lvw !== undefined) lowVoltWarn = d.lvw;
     if(d.hvw !== undefined) highVoltWarn = d.hvw;
@@ -510,9 +498,7 @@ function connectWs(){
     document.getElementById('vVbat').textContent = d.vb.toFixed(1);
     document.getElementById('vSoc').textContent = Math.round(d.soc) + '%';
     const vc = d.vb > highVoltWarn ? '#ef4444' : (d.vb < (lowVoltWarn + 1.0) ? '#f59e0b' : '#22c55e');
-    const vMin = lowVoltWarn < 14.0 ? 8.0 : (lowVoltWarn < 28.0 ? 15.0 : 36.0);
-    const vSpan = lowVoltWarn < 28.0 ? (32.0 - vMin) : (60.0 - vMin);
-    setArc('arcVbat', Math.max(0, d.vb - vMin), Math.max(10.0, vSpan), vc);
+    setArc('arcVbat', Math.max(0, d.vb - 32.0), 28.0, vc);
 
     document.getElementById('vIbat').textContent = d.ib.toFixed(1);
     document.getElementById('vDIbat').textContent = 'Δ' + (d.dib>=0?'+':'') + d.dib.toFixed(1) + 'A/s';
@@ -539,7 +525,6 @@ function connectWs(){
     document.getElementById('vDist').textContent = d.dist.toFixed(2);
     document.getElementById('vTemp').textContent = d.tf.toFixed(1);
     const thrPct = Math.round((d.thr || 0) * 100);
-    const thrV = (d.thrv !== undefined) ? d.thrv : 0;
     document.getElementById('vThr').textContent = 'THR ' + thrPct + '%';
     const tfEl = document.getElementById('thrFill');
     if(tfEl){
@@ -548,18 +533,13 @@ function connectWs(){
     }
     const brkPct = Math.max(0, Number(d.brk) || 0);
     if(d.brks !== undefined) brkSafePct = Math.max(50, Math.min(125, Math.round(Number(d.brks) || 95)));
-    const bfEl = document.getElementById('brkFill');
-    const bmEl = document.getElementById('brkMark');
+    const brkCol = d.brka ? '#ef4444' : (brkPct >= brkSafePct * 0.85 ? '#f59e0b' : '#22c55e');
+    setArc('arcBrk', brkPct, Math.max(50, brkSafePct), brkCol);
     const vbEl = document.getElementById('vBrk');
     const vsEl = document.getElementById('vBrkS');
-    if(bfEl){
-      bfEl.style.width = Math.min(100, brkPct) + '%';
-      bfEl.style.background = d.brka ? '#ef4444' : (brkPct >= brkSafePct * 0.9 ? '#f59e0b' : '#22c55e');
-    }
-    if(bmEl) bmEl.style.left = Math.min(100, brkSafePct) + '%';
     if(vbEl){
-      vbEl.textContent = Math.round(brkPct) + '%';
-      vbEl.style.color = d.brka ? 'var(--err)' : (brkPct >= brkSafePct * 0.9 ? 'var(--warn)' : 'var(--ok)');
+      vbEl.textContent = String(Math.round(brkPct));
+      vbEl.style.color = d.brka ? 'var(--err)' : (brkPct >= brkSafePct * 0.85 ? 'var(--warn)' : 'var(--ok)');
     }
     if(vsEl) vsEl.textContent = String(brkSafePct);
     document.getElementById('vFault').textContent = d.flt;
@@ -598,8 +578,7 @@ function connectWs(){
     }
     setDot('dGps', d.gfix ? 'ok' : 'warn');
     document.getElementById('vSat').textContent = d.sat;
-    if(d.upm !== undefined) cloudMode = d.upm;
-    if(cloudMode === 2){
+    if(d.upm === 2){
       setDot('dPit', '');
       document.getElementById('vPit').textContent = 'OFF';
     } else if(d.uph){
@@ -627,10 +606,7 @@ function connectWs(){
     }
     document.getElementById('vIp').textContent = (d.wst === 2 && d.wip) ? d.wip : location.hostname;
     if(d.cok !== undefined){
-      if(d.cm !== undefined){
-        camMode = d.cm;
-        document.getElementById('camQBtn').textContent = 'Q: ' + (CAM_MODES[camMode] || 'AUTO');
-      }
+      if(d.cm !== undefined) camMode = d.cm;
       if(d.cok){
         const tag = (CAM_MODES[camMode] || 'AUTO') + ' ' + (d.cfps||0).toFixed(1) + 'fps Q' + (d.cq||50) + ' ' + (d.ckb||0).toFixed(1) + 'KB';
         document.getElementById('camTag').textContent = tag;

@@ -102,55 +102,7 @@ PROFILES = {
 }
 
 
-def crc16(data: bytes) -> int:
-    crc = 0
-    for b in data:
-        crc ^= b << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if (crc & 0x8000) else (crc << 1) & 0xFFFF
-    return crc
-
-
-def pack_vesc(payload: bytes) -> bytes:
-    c = crc16(payload)
-    if len(payload) <= 255:
-        return bytes([2, len(payload)]) + payload + struct.pack(">H", c) + bytes([3])
-    return bytes([3]) + struct.pack(">H", len(payload)) + payload + struct.pack(">H", c) + bytes([3])
-
-
-def recv_packet(sock: socket.socket, expected_cmd: int, timeout: float = 5.0) -> bytes:
-    sock.settimeout(timeout)
-    t_end = time.time() + timeout
-    buf = bytearray()
-    while time.time() < t_end:
-        try:
-            chunk = sock.recv(4096)
-            if not chunk:
-                break
-            buf.extend(chunk)
-        except socket.timeout:
-            break
-        i = 0
-        while i < len(buf):
-            st = buf[i]
-            if st == 2 and i + 5 <= len(buf):
-                plen, hdr = buf[i + 1], 2
-            elif st == 3 and i + 6 <= len(buf):
-                plen, hdr = (buf[i + 1] << 8) | buf[i + 2], 3
-            else:
-                i += 1
-                continue
-            flen = hdr + plen + 3
-            if 0 < plen <= 4096 and i + flen <= len(buf):
-                pl = bytes(buf[i + hdr : i + hdr + plen])
-                rx_crc = struct.unpack_from(">H", buf, i + hdr + plen)[0]
-                if buf[i + hdr + plen + 2] == 3 and rx_crc == crc16(pl):
-                    if pl and pl[0] == expected_cmd:
-                        return pl
-                    i += flen
-                    continue
-            i += 1
-    raise RuntimeError(f"Timeout waiting for cmd={expected_cmd} (got {len(buf)} bytes)")
+from vesc_proto import DEFAULT_HOST, DEFAULT_PORT, crc16, pack_vesc, recv_packet
 
 
 def unpack_field(buf: bytes, spec: tuple) -> float:
@@ -248,8 +200,8 @@ def run_self_test(mc_targets: dict, app_targets: dict) -> None:
 
 def main():
     ap = argparse.ArgumentParser(description="Apply/verify KV-40 Suzuka VESC limits over TCP bridge")
-    ap.add_argument("--host", default="10.209.102.203", help="AtomS3R IP")
-    ap.add_argument("--port", type=int, default=65102, help="VESC TCP bridge port")
+    ap.add_argument("--host", default=DEFAULT_HOST, help="AtomS3R IP or mDNS host")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT, help="VESC TCP bridge port")
     ap.add_argument("--profile", choices=sorted(PROFILES.keys()), default="race",
                     help="race: BK-3MCD 40S1P (cut 35/31V); practice: 2.0 Ohm pack (cut 32/28V)")
     ap.add_argument("--include-adc", action="store_true",
