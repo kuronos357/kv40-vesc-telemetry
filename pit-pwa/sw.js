@@ -1,4 +1,4 @@
-const CACHE = "kv40-pit-v20";
+const CACHE = "kv40-pit-v21";
 const ASSETS = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (e) => {

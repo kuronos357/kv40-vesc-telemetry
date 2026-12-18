@@ -359,6 +359,7 @@ function openModal(id) {
   if (!el) return;
   el.classList.add("open");
   if (id === "otaModal") { fetchCloudDevices(); fetchGithubReleases(); }
+  else if (id === "connModal") { updateDeviceUiLinks(); fetchCloudDevices(); }
 }
 function closeModal(id) {
   const el = document.getElementById(id);
@@ -468,8 +469,64 @@ function renderVehicleFilter() {
     sel.appendChild(o);
   }
 }
+function normalizeDeviceHost(raw) {
+  return String(raw || "").trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "").trim();
+}
+function resolveActiveDeviceHost() {
+  if (selectedVehicle) {
+    const matched = cloudDevices.find((d) => d.online && d.ip && String(d.vehicle || "") === selectedVehicle)
+      || cloudDevices.find((d) => d.ip && String(d.vehicle || "") === selectedVehicle);
+    if (matched?.ip) return normalizeDeviceHost(matched.ip);
+  }
+  const active = resolveOtaTargetDevice();
+  if (active?.ip) return normalizeDeviceHost(active.ip);
+  const anyIp = cloudDevices.find((d) => d.ip);
+  if (anyIp?.ip) return normalizeDeviceHost(anyIp.ip);
+  return normalizeDeviceHost(localStorage.getItem("kv40_rider_ip") || "");
+}
+function updateDeviceUiLinks() {
+  const host = resolveActiveDeviceHost();
+  const riderHref = host ? `http://${host}/rider` : "http://192.168.4.1/";
+  const devHref = host ? `http://${host}/dev` : "http://kv40.local/dev";
+  const rEl = document.getElementById("hdrRiderLink");
+  const dEl = document.getElementById("hdrDevLink");
+  if (rEl) { rEl.href = riderHref; rEl.title = `ライダーPWAを開く (${riderHref})`; }
+  if (dEl) { dEl.href = devHref; dEl.title = `開発PWAを開く (${devHref})`; }
+  const hostInp = document.getElementById("manualDeviceHost");
+  if (hostInp && !hostInp.value.trim()) {
+    const saved = normalizeDeviceHost(localStorage.getItem("kv40_rider_ip") || "");
+    if (saved) hostInp.value = saved;
+    else if (host) hostInp.placeholder = `例: ${host}`;
+  }
+  const connLinks = document.getElementById("connDeviceLinks");
+  if (connLinks) {
+    const withIp = cloudDevices.filter((d) => d.ip);
+    if (!withIp.length) {
+      connLinks.innerHTML = `<span class="mono" style="font-size:11px;color:var(--muted);">オンライン機体のLAN IPは自動検出時にここへ表示されます</span>`;
+    } else {
+      connLinks.innerHTML = withIp.map((d) => {
+        const ip = normalizeDeviceHost(d.ip);
+        const name = escHtml(d.vehicle || "KV40");
+        const st = d.online ? "ONLINE" : `${d.age_sec ?? 0}s前`;
+        return `<span class="mono" style="font-size:11px;color:var(--muted);align-self:center;">${name} (${escHtml(ip)} / ${st}):</span>`
+          + `<a class="rider" href="http://${escHtml(ip)}/rider" target="_blank" rel="noopener">ライダーUI</a>`
+          + `<a href="http://${escHtml(ip)}/dev" target="_blank" rel="noopener">開発UI</a>`;
+      }).join("");
+    }
+  }
+}
+function openManualDeviceUi(path) {
+  const inp = document.getElementById("manualDeviceHost");
+  const host = normalizeDeviceHost(inp?.value || localStorage.getItem("kv40_rider_ip") || "");
+  if (!host) { alert("機体のIPアドレスまたはホスト名を入力してください（例: 192.168.1.50 または kv40.local）"); return; }
+  localStorage.setItem("kv40_rider_ip", host);
+  if (inp) inp.value = host;
+  updateDeviceUiLinks();
+  window.open(`http://${host}${path}`, "_blank", "noopener");
+}
 function renderOtaDevices() {
   renderVehicleFilter();
+  updateDeviceUiLinks();
   const box = document.getElementById("otaDeviceList");
   const badge = document.getElementById("otaSelectedBadge");
   const hdrBtn = document.getElementById("btnOpenOta");
@@ -498,6 +555,13 @@ function renderOtaDevices() {
     const mac = String(d.mac || "").toUpperCase();
     const sel = active && String(active.mac || "").toUpperCase() === mac ? " selected" : "";
     const dot = d.online ? "ok" : "err";
+    const ip = normalizeDeviceHost(d.ip);
+    const uiLinks = ip
+      ? `<div class="dev-links" onclick="event.stopPropagation()">`
+        + `<a class="rider" href="http://${escHtml(ip)}/rider" target="_blank" rel="noopener">ライダーUI</a>`
+        + `<a href="http://${escHtml(ip)}/dev" target="_blank" rel="noopener">開発UI</a>`
+        + `</div>`
+      : "";
     const otaLine = d.ota
       ? `<div style="color:${d.ota.status === "ok" ? "var(--ok)" : d.ota.status === "error" ? "var(--err)" : "var(--warn)"};font-size:10px;">OTA[${escHtml(d.ota.version)}]: ${escHtml(d.ota.msg || d.ota.status)}</div>`
       : "";
@@ -510,7 +574,8 @@ function renderOtaDevices() {
           <span class="chk ${d.gps ? "ok" : "warn"}">GPS:${d.sat || 0}</span>
           <span class="chk">${Number(d.vb || 0).toFixed(1)}V</span>
         </div>
-        <div style="color:var(--muted);font-size:10px;">${escHtml(d.ip || "--")} / ${d.age_sec ?? 0}s前</div>
+        <div style="color:var(--muted);font-size:10px;">${escHtml(ip || "--")} / ${d.age_sec ?? 0}s前</div>
+        ${uiLinks}
         ${otaLine}
       </div>`;
   }).join("");
@@ -1581,6 +1646,7 @@ function matchesVehicle(f) {
 function onVehicleFilterChange(veh) {
   selectedVehicle = veh || "";
   localStorage.setItem("kv40_selected_vehicle", selectedVehicle);
+  updateDeviceUiLinks();
   if (viewMode === "live") {
     viewFrames = liveFrames.filter(matchesVehicle);
     scrubIdx = -1;
@@ -1842,6 +1908,7 @@ function connectWorker() {
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
+updateDeviceUiLinks();
 openLocalDb().then(() => {
   refreshRuns();
   if (urlInput.value.trim()) connectWorker();

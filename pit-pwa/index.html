@@ -30,8 +30,13 @@ header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:sp
 .dot.err{background:var(--err);box-shadow:0 0 8px var(--err);}
 .toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
 input,select{background:#0b0f14;border:1px solid var(--border);color:var(--text);padding:5px 8px;border-radius:6px;font-size:12px;}
-button,.btn-lbl{display:inline-flex;align-items:center;gap:4px;background:#1b2838;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;}
-button:hover,.btn-lbl:hover{border-color:var(--accent);}
+button,.btn-lbl,.btn-link{display:inline-flex;align-items:center;gap:4px;background:#1b2838;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;text-decoration:none;}
+button:hover,.btn-lbl:hover,.btn-link:hover{border-color:var(--accent);}
+.btn-link.rider{background:#0f2419;border-color:#1e4d2b;color:var(--ok);}
+.btn-link.dev{background:#102536;border-color:#1e4260;color:var(--accent);}
+.dev-links{display:flex;flex-wrap:wrap;gap:5px;margin-top:3px;}
+.dev-links a{padding:2px 7px;font-size:10.5px;border-radius:5px;text-decoration:none;font-weight:700;border:1px solid var(--border);background:#162231;color:var(--accent);}
+.dev-links a.rider{color:var(--ok);border-color:#1e4d2b;background:#0d2115;}
 button.primary{background:#0ea5e9;border-color:#38bdf8;color:#04111a;}
 button.active{border-color:var(--accent);color:var(--accent);background:#102536;}
 button.warn-btn{border-color:var(--warn);color:var(--warn);background:#24190a;}
@@ -131,8 +136,10 @@ button:disabled{opacity:.45;cursor:not-allowed;}
     <label class="btn-lbl" title="手元のCSVを開いて横スクロール・地図解析">CSV読込<input type="file" accept=".csv,text/csv" style="display:none" onchange="openLocalCsvForAnalysis(this.files)"></label>
     <input id="exportMemo" type="text" placeholder="保存メモ(任意)" style="width:120px;" title="CSVファイル名に付与する任意メモ">
     <button class="primary" onclick="exportCsv()">CSV保存</button>
+    <a id="hdrRiderLink" class="btn-link rider" href="http://192.168.4.1/" target="_blank" rel="noopener" title="ライダーPWAを開く (http://192.168.4.1/)">ライダーUI</a>
+    <a id="hdrDevLink" class="btn-link dev" href="http://kv40.local/dev" target="_blank" rel="noopener" title="開発PWAを開く (http://kv40.local/dev)">開発UI</a>
     <button id="btnOpenOta" onclick="openModal('otaModal')" title="インターネット経由の遠隔OTA更新">遠隔OTA</button>
-    <button onclick="openModal('connModal')" title="Worker接続・DB設定・Google Drive保存">接続・Drive</button>
+    <button onclick="openModal('connModal')" title="Worker接続・DB設定・ローカルUI接続・Google Drive保存">接続・Drive</button>
   </div>
 </header>
 
@@ -304,6 +311,23 @@ button:disabled{opacity:.45;cursor:not-allowed;}
     <div class="m-head">
       <h2>Worker接続・クラウドDB・Google Drive</h2>
       <button onclick="closeModal('connModal')">閉じる</button>
+    </div>
+    <div class="m-sec">
+      <div class="box-head">
+        <h4>機体UIへ移動（ライダーPWA / 開発PWA）</h4>
+        <button onclick="fetchCloudDevices()">オンラインIP更新</button>
+      </div>
+      <div class="toolbar">
+        <a class="btn-link rider" href="http://192.168.4.1/" target="_blank" rel="noopener">AP ライダーUI (192.168.4.1)</a>
+        <a class="btn-link dev" href="http://kv40.local/dev" target="_blank" rel="noopener">mDNS 開発UI (kv40.local/dev)</a>
+        <a class="btn-link rider" href="http://kv40.local/rider" target="_blank" rel="noopener">mDNS ライダーUI (kv40.local/rider)</a>
+      </div>
+      <div id="connDeviceLinks" class="dev-links"></div>
+      <div class="toolbar">
+        <input id="manualDeviceHost" type="text" placeholder="機体IPまたはホスト (例: 192.168.1.50)" style="flex:1;min-width:200px;" autocomplete="off">
+        <button onclick="openManualDeviceUi('/rider')">ライダーUIを開く</button>
+        <button class="primary" onclick="openManualDeviceUi('/dev')">開発UIを開く</button>
+      </div>
     </div>
     <div class="m-sec">
       <h4>Cloudflare Worker 接続</h4>
