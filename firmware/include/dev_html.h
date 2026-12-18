@@ -136,6 +136,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
       </h2>
       <div class="ctrl-row" style="margin-bottom:8px;">
         <button class="btn active" id="btnMode" onclick="cycleMode()">MODE: ECO</button>
+        <button class="btn" id="btnBrk" onclick="toggleBrkMode()">BRK: OFF</button>
         <button class="btn" id="btnCut" onclick="toggleCut()">CUT: OFF</button>
         <button class="btn warn" id="btnTest" oncontextmenu="return false">TEST 3.0A</button>
         <button class="btn" onclick="resetTrip()">TRIP RST</button>
@@ -168,6 +169,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
       <div class="kpi"><div class="k-lbl"><span>BATT A</span><span id="vDIbat">Δ0.0A/s</span></div><div class="k-val" id="vIbat">0.0</div><div class="k-sub">A (レギュ上限 5.0A/本)</div></div>
       <div class="kpi"><div class="k-lbl"><span>MOTOR A</span><span id="vDuty">DUTY 0%</span></div><div class="k-val" id="vImot" style="color:var(--eva)">0.0</div><div class="k-sub">A | MOTOR V <b id="vVmot">0.0</b> V</div></div>
       <div class="kpi"><div class="k-lbl"><span>ESC TEMP</span><span id="vFault">FLT 0</span></div><div class="k-val" id="vTemp">0.0</div><div class="k-sub">℃ | DIR <b id="vDir">--</b></div></div>
+      <div class="kpi"><div class="k-lbl"><span>BREAKER</span><span id="vBrkMode">OFF</span></div><div class="k-val" id="vBrk" style="color:var(--ok)">0%</div><div class="k-sub">発動 <button type="button" class="btn" style="padding:0 5px;font-size:10px;" onclick="stepDevBrkSafe(-5)">-</button><b id="vBrkS">95</b>%<button type="button" class="btn" style="padding:0 5px;font-size:10px;" onclick="stepDevBrkSafe(5)">+</button> | θ <b id="vBrkT">0</b></div></div>
       <div class="kpi"><div class="k-lbl"><span>THROTTLE</span><span id="vCmdA">CMD 0.0A</span></div><div class="k-val" id="vThr">0%</div><div class="k-sub">VESC <b id="vVadc">0.00V</b> | G8 <b id="vG8">0</b></div></div>
     </div>
 
@@ -190,10 +192,11 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
         <div class="chart-wrap"><canvas id="chElec"></canvas></div>
       </div>
       <div class="card">
-        <h2><span>スロットル &amp; FET温度</span></h2>
+        <h2><span>スロットル &amp; FET温度 &amp; ブレーカ</span></h2>
         <div class="legend">
           <span class="lg-item"><i class="lg-sw" style="background:#22c55e"></i>Throttle [%]</span>
           <span class="lg-item"><i class="lg-sw" style="background:#ef4444"></i>FET Temp [℃]</span>
+          <span class="lg-item"><i class="lg-sw" style="background:#f59e0b"></i>Breaker [%]</span>
         </div>
         <div class="chart-wrap"><canvas id="chThrTmp"></canvas></div>
       </div>
@@ -316,6 +319,27 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
         </div>
       </div>
     </div>
+
+    <div class="card">
+      <h2>
+        <span>ブレーカ保護 (CP30-BA 流体電磁式) &amp; オフライン自動学習</span>
+        <span id="cBrkSt" class="mono" style="font-size:11px;color:var(--ok)">待機中</span>
+      </h2>
+      <div class="form-grid" style="margin-bottom:8px;">
+        <label class="fld">自動制限アシスト<select id="cBrkMode"><option value="0">OFF (表示・学習ログのみ)</option><option value="1">ON (設定位置で自動制限)</option></select></label>
+        <label class="fld">発動位置 / 安全率 [<b id="cBrkSafeLbl">95</b>%] (50〜125%)<input id="cBrkSafe" type="range" min="50" max="125" step="1" value="95" oninput="updateBrkPreview()"></label>
+        <label class="fld">不動作アンカー I_hold [A]<input id="cBrkHold" type="number" min="2" max="15" step="0.1" value="5.0" oninput="updateBrkPreview()"></label>
+        <label class="fld">戻り時定数 τ_cool [s]<input id="cBrkTau" type="number" min="3" max="180" step="1" value="20" oninput="updateBrkPreview()"></label>
+        <label class="fld">遮断しきい値 θ_trip [A²s]<input id="cBrkTrip" type="number" min="50" max="5000" step="10" value="760" oninput="updateBrkPreview()"></label>
+      </div>
+      <div id="cBrkPreview" class="mono" style="background:#0b0f14;border:1px solid var(--border);border-radius:6px;padding:6px 8px;margin-bottom:8px;font-size:11px;color:var(--accent);">--</div>
+      <div class="ctrl-row" style="margin-bottom:8px;">
+        <button type="button" class="btn active" onclick="applyBreakerLive(false)">再起動なしで即時適用＆NVS保存</button>
+        <button type="button" class="btn" onclick="applyBreakerLive(true)">積算θを0リセット</button>
+        <label class="btn" style="cursor:pointer;">CSVからオフライン自動学習<input id="cBrkCsv" type="file" accept=".csv,text/csv" multiple style="display:none" onchange="learnBreakerFromCsvFiles(this.files)"></label>
+      </div>
+      <div id="cBrkLearnOut" class="mono" style="font-size:11px;color:var(--muted);">試走CSVを選択すると遮断イベントと R_pack を自動同定して上の欄へ反映します。</div>
+    </div>
   </section>
 
   <!-- TAB 3: Wi-Fi・システム設定 -->
@@ -410,7 +434,7 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
 const MODES = ['ECO', 'NORM', 'FULL'];
 const CAM_MODES = ['AUTO', 'HIGH', 'LITE', 'MAN'];
 const CLOUD_MODES = ['AUTO', 'ON', 'OFF'];
-let ws = null, mode = 0, camMode = 0, cloudMode = 0, cut = false, camOn = false, camFallback = false, camTimer = null;
+let ws = null, mode = 0, brkOn = false, brkSafePct = 95, camMode = 0, cloudMode = 0, cut = false, camOn = false, camFallback = false, camTimer = null;
 let lowVoltWarn = 42.0, highVoltWarn = 56.5, testAmps = 3.0, lastRawAdc = 0, testTimer = null, softThrVal = 0, softThrTimer = null;
 let chartPaused = false, autoLogTimer = null;
 let presetsData = [
@@ -423,7 +447,7 @@ let selPreset = 0;
 
 // 直近120秒 (5Hz = 600点) ライブグラフ用リング
 const MAX_PTS = 600;
-const hist = { spd:[], pwr:[], vb:[], ib:[], im:[], thr:[], tf:[], eta:[], emeff:[] };
+const hist = { spd:[], pwr:[], vb:[], ib:[], im:[], thr:[], tf:[], eta:[], emeff:[], brk:[] };
 
 function switchTab(id){
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === id));
@@ -486,7 +510,8 @@ function drawAllCharts(){
   ]);
   drawChart('chThrTmp', [
     {data:hist.thr, color:'#22c55e', min:0, max:100},
-    {data:hist.tf,  color:'#ef4444', min:10, max:80}
+    {data:hist.tf,  color:'#ef4444', min:10, max:80},
+    {data:hist.brk, color:'#f59e0b', min:0, max:100}
   ]);
   drawChart('chEff', [
     {data:hist.eta,   color:'#a78bfa', min:0, max:100},
@@ -509,6 +534,22 @@ window.addEventListener('resize', drawAllCharts);
 function setDot(id, cls){ const e = document.getElementById(id); if(e) e.className = 'dot ' + cls; }
 function sendCmd(obj){ if(ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
 function cycleMode(){ mode = (mode + 1) % 3; sendCmd({cmd:'mode', val:mode}); }
+function toggleBrkMode(){
+  brkOn = !brkOn;
+  sendCmd({cmd:'brk_mode', val:brkOn ? 1 : 0});
+  const bb = document.getElementById('btnBrk');
+  if(bb){ bb.textContent = brkOn ? 'BRK: ON' : 'BRK: OFF'; bb.className = brkOn ? 'btn active' : 'btn'; }
+  const cm = document.getElementById('cBrkMode');
+  if(cm) cm.value = brkOn ? '1' : '0';
+}
+function stepDevBrkSafe(delta){
+  brkSafePct = Math.max(50, Math.min(125, Math.round(brkSafePct + delta)));
+  const el = document.getElementById('vBrkS');
+  if(el) el.textContent = String(brkSafePct);
+  const sl = document.getElementById('cBrkSafe');
+  if(sl){ sl.value = String(brkSafePct); updateBrkPreview(); }
+  sendCmd({cmd:'brk_safety', val:brkSafePct / 100.0});
+}
 function toggleCut(){ cut = !cut; sendCmd({cmd:'cut', val:cut ? 1 : 0}); }
 function resetTrip(){ sendCmd({cmd:'reset_trip'}); }
 function cycleCamQ(){
@@ -733,6 +774,13 @@ async function loadConfig(){
     document.getElementById('cHudRot').value = String(c.hudRot ?? 0);
     document.getElementById('cCap').value   = c.cap || 96;
     document.getElementById('cRpack').value = c.rpack ?? 1.30;
+    document.getElementById('cBrkMode').value = (c.brkMode ? '1' : '0');
+    document.getElementById('cBrkHold').value = (c.brkHoldA ?? 5.0).toFixed(1);
+    document.getElementById('cBrkTau').value  = Math.round(c.brkTauS ?? 20);
+    document.getElementById('cBrkTrip').value = Math.round(c.brkTrip ?? 760);
+    brkSafePct = Math.round((c.brkSafety ?? 0.95) * 100);
+    document.getElementById('cBrkSafe').value = brkSafePct;
+    updateBrkPreview();
     document.getElementById('cDemo').value     = c.demo ? '1' : '0';
     document.getElementById('cLowV').value     = c.lowVoltWarn ?? 42.0;
     document.getElementById('cHighV').value    = c.highVoltWarn ?? 56.5;
@@ -878,6 +926,11 @@ async function saveCfg(){
     hudRot: parseInt(document.getElementById('cHudRot').value, 10) || 0,
     cap:   parseFloat(document.getElementById('cCap').value) || 96,
     rpack: parseFloat(document.getElementById('cRpack').value) || 1.30,
+    brkMode:   parseInt(document.getElementById('cBrkMode').value, 10) ? 1 : 0,
+    brkHoldA:  parseFloat(document.getElementById('cBrkHold').value) || 5.0,
+    brkTauS:   parseFloat(document.getElementById('cBrkTau').value) || 20.0,
+    brkTrip:   parseFloat(document.getElementById('cBrkTrip').value) || 760.0,
+    brkSafety: (parseFloat(document.getElementById('cBrkSafe').value) || 95.0) / 100.0,
     demo:  document.getElementById('cDemo').value === '1',
     lowVoltWarn:  parseFloat(document.getElementById('cLowV').value) || 42.0,
     highVoltWarn: parseFloat(document.getElementById('cHighV').value) || 56.5,
@@ -900,6 +953,152 @@ async function saveCfg(){
   await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   alert('設定を保存しました。再起動します...');
 }
+function updateBrkPreview(){
+  const safe = parseFloat(document.getElementById('cBrkSafe')?.value) || 95;
+  const hold = parseFloat(document.getElementById('cBrkHold')?.value) || 5.0;
+  const trip = parseFloat(document.getElementById('cBrkTrip')?.value) || 760;
+  const lbl = document.getElementById('cBrkSafeLbl');
+  if(lbl) lbl.textContent = String(Math.round(safe));
+  const blk = trip * (safe / 100.0);
+  const items = [6, 8, 12, 15, 20].map(I => {
+    const den = I*I - hold*hold;
+    return den > 0.1 ? (I + 'A:' + (blk / den).toFixed(1) + 's') : (I + 'A:∞');
+  });
+  const el = document.getElementById('cBrkPreview');
+  if(el) el.textContent = '制限発動 θ=' + Math.round(blk) + ' / ' + Math.round(trip) + ' A²s → 冷間許容: ' + items.join(' | ');
+}
+
+async function applyBreakerLive(resetOnly){
+  const st = document.getElementById('cBrkSt');
+  if(resetOnly){
+    sendCmd({cmd:'brk_reset'});
+    if(st){ st.style.color='var(--ok)'; st.textContent='積算θリセット済'; }
+    return;
+  }
+  const body = {
+    brkMode: parseInt(document.getElementById('cBrkMode').value, 10) ? 1 : 0,
+    brkHoldA: parseFloat(document.getElementById('cBrkHold').value) || 5.0,
+    brkTauS: parseFloat(document.getElementById('cBrkTau').value) || 20.0,
+    brkTrip: parseFloat(document.getElementById('cBrkTrip').value) || 760.0,
+    brkSafety: (parseFloat(document.getElementById('cBrkSafe').value) || 95.0) / 100.0,
+    rpack: parseFloat(document.getElementById('cRpack').value) || 1.30
+  };
+  if(st){ st.style.color='var(--warn)'; st.textContent='反映中...'; }
+  try{
+    const r = await fetch('/api/breaker', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const j = await r.json();
+    if(j.ok){
+      document.getElementById('cBrkTrip').value = Math.round(j.brkTrip);
+      updateBrkPreview();
+      if(st){ st.style.color='var(--ok)'; st.textContent='即時反映＆NVS保存完了'; }
+    } else {
+      if(st){ st.style.color='var(--err)'; st.textContent='失敗: ' + (j.msg || 'ERR'); }
+    }
+  }catch(e){
+    if(st){ st.style.color='var(--err)'; st.textContent='通信エラー'; }
+  }
+}
+
+async function learnBreakerFromCsvFiles(files){
+  const out = document.getElementById('cBrkLearnOut');
+  if(!files || !files.length) return;
+  if(out) out.textContent = '解析中...';
+  const hold = parseFloat(document.getElementById('cBrkHold').value) || 5.0;
+  const runs = [];
+  for(const f of files){
+    const txt = await f.text();
+    const lines = txt.trim().split(/\r?\n/);
+    if(lines.length < 10) continue;
+    const hdr = lines[0].split(',').map(s => s.trim());
+    const iTs = hdr.indexOf('ts'), iVb = hdr.indexOf('vb'), iIb = hdr.indexOf('ib'), iDu = hdr.indexOf('duty');
+    if(iTs < 0 || iVb < 0 || iIb < 0 || iDu < 0) continue;
+    const rows = [];
+    for(let k = 1; k < lines.length; k++){
+      const c = lines[k].split(',');
+      if(c.length <= Math.max(iTs,iVb,iIb,iDu)) continue;
+      rows.push({ts:parseFloat(c[iTs])/1000, vb:parseFloat(c[iVb]), ib:parseFloat(c[iIb]), duty:parseFloat(c[iDu])});
+    }
+    if(rows.length >= 10) runs.push({name:f.name, rows});
+  }
+  const trips = [];
+  const rSamples = [];
+  runs.forEach((run, rIdx) => {
+    const rows = run.rows;
+    let inTrip = false;
+    for(let i = 1; i < rows.length; i++){
+      const di = rows[i].ib - rows[i-1].ib, dv = rows[i-1].vb - rows[i].vb;
+      if(Math.abs(di) >= 2.5 && rows[i].vb > 20 && rows[i-1].vb > 20 && rows[i].duty < 0.90){
+        const r = dv / di;
+        if(r > 0.2 && r < 5.0) rSamples.push(r);
+      }
+      if(i >= 2 && i < rows.length - 1){
+        const r0 = rows[i], r1 = rows[i+1];
+        const op0 = (r0.ib <= 0.5 && r0.vb < 33 && (r0.duty >= 0.85 || r0.vb < 12));
+        const op1 = (r1.ib <= 0.5 && r1.vb < 33 && (r1.duty >= 0.85 || r1.vb < 12));
+        if(op0 && op1 && !inTrip){
+          let pmax = 0;
+          for(let j = Math.max(0, i-6); j < i; j++) pmax = Math.max(pmax, rows[j].ib);
+          if(pmax >= 4.0){ trips.push({rIdx, idx:i}); inTrip = true; }
+        } else if(r0.vb > 38) inTrip = false;
+      }
+    }
+  });
+  let rMed = null;
+  if(rSamples.length){ rSamples.sort((a,b)=>a-b); rMed = rSamples[Math.floor(rSamples.length/2)]; }
+  if(!trips.length){
+    if(rMed) document.getElementById('cRpack').value = rMed.toFixed(2);
+    if(out) out.textContent = '遮断イベント0件 (R_pack推定: ' + (rMed ? rMed.toFixed(2) + 'Ω' : '--') + ')';
+    return;
+  }
+  const evalTau = (tau) => {
+    const vals = [];
+    let maxSurv = 0;
+    runs.forEach((run, rIdx) => {
+      const tset = new Set(trips.filter(t => t.rIdx === rIdx).map(t => t.idx));
+      let th = 0, cool = false;
+      for(let i = 0; i < run.rows.length; i++){
+        const r = run.rows[i];
+        let dt = i > 0 ? (r.ts - run.rows[i-1].ts) : 0.22;
+        if(dt <= 0 || dt > 10){ if(dt > 10) th *= Math.exp(-dt/tau); dt = 0.22; }
+        const ib = Math.max(0, r.ib);
+        if(ib > hold) th += (ib*ib - hold*hold) * dt;
+        else th *= Math.exp(-dt * Math.max(0, 1 - (ib/hold)*(ib/hold)) / tau);
+        if(tset.has(i + 1)){ vals.push(th); cool = true; }
+        else if(tset.has(i)){ cool = true; }
+        else {
+          if(cool && r.vb > 38 && ib > 0.5) cool = false;
+          if(!cool){
+            let near = false;
+            tset.forEach(ti => { if(ti - i > 0 && ti - i <= 7) near = true; });
+            if(!near && th > maxSurv) maxSurv = th;
+          }
+        }
+      }
+    });
+    const mean = vals.reduce((a,b)=>a+b,0) / vals.length;
+    const std = Math.sqrt(vals.reduce((a,b)=>a+(b-mean)*(b-mean),0) / vals.length);
+    const cv = mean > 0 ? (std / mean * 100) : 999;
+    const mn = Math.min(...vals);
+    const gap = mn > 0 ? ((mn - maxSurv) / mn * 100) : -99;
+    return {tau, mean, cv, mn, maxSurv, gap};
+  };
+  let best = null;
+  if(trips.length >= 2){
+    for(let tau = 5; tau <= 80; tau++){
+      const res = evalTau(tau);
+      const score = res.cv - (res.gap > 0 ? Math.min(20, res.gap) * 0.15 : res.gap * 0.8);
+      if(!best || score < best.score){ best = {...res, score}; }
+    }
+  } else {
+    best = evalTau(parseFloat(document.getElementById('cBrkTau').value) || 20);
+  }
+  document.getElementById('cBrkTau').value = Math.round(best.tau);
+  document.getElementById('cBrkTrip').value = Math.round(best.mean);
+  if(rMed) document.getElementById('cRpack').value = rMed.toFixed(2);
+  updateBrkPreview();
+  if(out) out.textContent = '同定完了: 遮断' + trips.length + '件 → τ=' + best.tau + 's, θ_trip=' + Math.round(best.mean) + ' (CV ' + best.cv.toFixed(1) + '%, 分離 ' + best.gap.toFixed(1) + '%)' + (rMed ? (' | R_pack=' + rMed.toFixed(2) + 'Ω') : '') + '。確認後「即時適用」を押してください。';
+}
+
 async function resetCfg(){
   if(!confirm('NVS設定を初期値へ戻して再起動しますか？')) return;
   await fetch('/api/config/reset', {method:'POST'});
@@ -1042,6 +1241,27 @@ function connectWs(){
     document.getElementById('vTemp').textContent = d.tf.toFixed(1);
     document.getElementById('vFault').textContent = 'FLT ' + d.flt;
     document.getElementById('vDir').textContent = d.minv ? 'INV(1)' : 'STD(0)';
+    const brkPct = Math.max(0, Number(d.brk) || 0);
+    if(d.brks !== undefined) brkSafePct = Math.max(50, Math.min(125, Math.round(Number(d.brks) || 95)));
+    const vBrkEl = document.getElementById('vBrk');
+    if(vBrkEl){
+      vBrkEl.textContent = Math.round(brkPct) + '%';
+      vBrkEl.style.color = d.brka ? 'var(--err)' : (brkPct >= brkSafePct * 0.9 ? 'var(--warn)' : 'var(--ok)');
+    }
+    const vBrkSEl = document.getElementById('vBrkS');
+    if(vBrkSEl) vBrkSEl.textContent = String(brkSafePct);
+    const vBrkTEl = document.getElementById('vBrkT');
+    if(vBrkTEl) vBrkTEl.textContent = Math.round(d.brkt || 0);
+    if(d.brkm !== undefined){
+      brkOn = (d.brkm !== 0);
+      const bmEl = document.getElementById('vBrkMode');
+      if(bmEl) bmEl.textContent = d.brka ? '制限中!' : (brkOn ? 'ON' : 'OFF');
+      const bb = document.getElementById('btnBrk');
+      if(bb){
+        bb.textContent = d.brka ? 'BRK: LIM!' : (brkOn ? 'BRK: ON' : 'BRK: OFF');
+        bb.className = d.brka ? 'btn cut-on' : (brkOn ? 'btn active' : 'btn');
+      }
+    }
 
     const thrPct = Math.round((d.thr || 0) * 100);
     document.getElementById('vThr').textContent = thrPct + '%';
@@ -1105,6 +1325,7 @@ function connectWs(){
     else if(d.vok && d.vb < lowVoltWarn) msg = 'LOW BATTERY: ' + d.vb.toFixed(1) + 'V';
     else if(d.tf > 70.0) msg = 'ESC OVER TEMP: ' + d.tf.toFixed(1) + '℃';
     else if(d.flt > 0) msg = 'VESC FAULT CODE: ' + d.flt;
+    else if(d.brka) msg = 'BREAKER GUARD ACTIVE: 過電流自動ブロック中 (' + Math.round(brkPct) + '%)';
     al.style.display = msg ? 'block' : 'none';
     al.textContent = msg;
 
@@ -1117,7 +1338,9 @@ function connectWs(){
       pushHist('thr', thrPct);
       pushHist('tf',  d.tf  || 0);
       pushHist('eta', hasEta ? d.eta : 0);
-      pushHist('emeff', (d.emeff !== undefined && d.emeff >= 0) ? d.emeff : 0);
+      const emVal = (typeof d.eeta === 'number' && d.eeta >= 0) ? d.eeta : ((typeof d.emeff === 'number' && d.emeff >= 0) ? d.emeff : 0);
+      pushHist('emeff', emVal);
+      pushHist('brk', Math.min(100, brkPct));
       if(document.getElementById('pane-mon').classList.contains('active')){
         drawAllCharts();
       }

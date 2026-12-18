@@ -40,7 +40,7 @@ static constexpr float REVERSE_MAX_CURRENT_A = 10.0f;
 
 // --- Cloudflare Workers テレメトリ送信設定 ---
 #ifndef FW_VERSION
-#define FW_VERSION "v1.6.3"
+#define FW_VERSION "v1.7.0"
 #endif
 static const char* VEHICLE_ID     = "KV40-01";
 static const bool  ENABLE_CLOUD_UPLINK = true;
@@ -69,11 +69,19 @@ static constexpr float WHEEL_CIRCUMFERENCE_M = 1.115f;
 static constexpr float BATTERY_CAPACITY_WH   = 96.0f;
 // 40S1P 総内部抵抗初期値 [Ω] (実測後に開発UIからNVS変更可)
 static constexpr float BATTERY_RPACK_OHM     = 1.30f;
-// Leafbike 14" 48V 1000W FOC実測定数 (システム効率 η_sys 算出用)
-static constexpr float MOTOR_KT_NM_PER_A      = 0.53844f; // 1.5 * 23 * 0.015607 Wb
-static constexpr float MOTOR_IRON_REF_WHEEL_M = 1.115f;   // 無負荷損フィット基準外周 [m]
-static constexpr float MOTOR_IRON_C1          = 2.008f;   // 回転損1次係数 [W/(m/s)]
-static constexpr float MOTOR_IRON_C2          = 0.0395f;  // 回転損2次係数 [W/(m/s)^2]
+// Leafbike 14" 48V 1000W FOC実測定数 (システム効率 η_sys およびブレーカ保護算出用)
+static constexpr float MOTOR_KT_NM_PER_A      = 0.53844f;  // 1.5 * 23 * 0.015607 Wb
+static constexpr float MOTOR_R_PHASE_OHM      = 0.047642f; // 実測相抵抗 [Ω]
+static constexpr float MOTOR_IRON_REF_WHEEL_M = 1.115f;    // 無負荷損フィット基準外周 [m]
+static constexpr float MOTOR_IRON_C1          = 2.008f;    // 回転損1次係数 [W/(m/s)]
+static constexpr float MOTOR_IRON_C2          = 0.0395f;   // 回転損2次係数 [W/(m/s)^2]
+// 三菱 CP30-BA 5A (CURVE M 流体電磁式) 超過バケツ保護アシスト既定値
+// brkMode: 0=OFF(ゲージ表示・学習ログのみ), 1=ON(安全率到達で自動制限アシスト)
+static constexpr uint8_t DEFAULT_BRK_MODE     = 0;
+static constexpr float   DEFAULT_BRK_HOLD_A   = 5.0f;   // 連続不動作アンカー電流 [A]
+static constexpr float   DEFAULT_BRK_TAU_S    = 20.0f;  // オイル戻り時定数 [s] (12/17実測フィット)
+static constexpr float   DEFAULT_BRK_TRIP     = 760.0f; // 遮断超過エネルギー [A^2*s] (12/17実測フィット)
+static constexpr float   DEFAULT_BRK_SAFETY   = 0.95f;  // 制限発動位置 [0.50..1.25] (既定95%、攻め側調整可)
 static constexpr float BATTERY_LOW_VOLT_WARN = 42.0f; // 1.05V/cell 警告ライン
 static constexpr float BATTERY_HIGH_VOLT_WARN = 56.5f; // FSESC 4.12 60V定格保護警告
 

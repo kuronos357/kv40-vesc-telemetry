@@ -49,6 +49,356 @@ function calcSystemEfficiency(f, rpack = rpackOhm) {
   return { sysEff: null, emEff: null, pMech };
 }
 
+// --- CP30-BA 流体電磁式ブレーカ 5A固定・超過モデル & 自動学習 ---
+let pitBrkCfg = { mode: 0, holdA: 5.0, tauS: 20.0, trip: 760.0, safety: 0.95 };
+try {
+  const saved = JSON.parse(localStorage.getItem("kv40_pit_brk") || "null");
+  if (saved && typeof saved === "object") {
+    pitBrkCfg = {
+      mode: Number(saved.mode) ? 1 : 0,
+      holdA: Math.max(2, Math.min(15, Number(saved.holdA) || 5.0)),
+      tauS: Math.max(3, Math.min(180, Number(saved.tauS) || 20.0)),
+      trip: Math.max(50, Math.min(5000, Number(saved.trip) || 760.0)),
+      safety: Math.max(0.5, Math.min(1.25, Number(saved.safety) || 0.95)),
+    };
+  }
+} catch {}
+
+let pitLiveBrkTheta = 0;
+let pitLiveBrkLastTs = null;
+let pitLearnCache = null;
+
+function stepBreakerTheta(theta, ib, dt, cfg = pitBrkCfg) {
+  const hold = Math.max(1.0, cfg.holdA);
+  const tau = Math.max(2.0, cfg.tauS);
+  const trip = Math.max(50.0, cfg.trip);
+  const ibPos = Math.max(0, Number(ib) || 0);
+  let next = theta;
+  if (dt > 10) {
+    next *= Math.exp(-dt / tau);
+    dt = 0.22;
+  }
+  if (dt <= 0) dt = 0.22;
+  if (ibPos > hold) {
+    next += (ibPos * ibPos - hold * hold) * dt;
+  } else {
+    const r = ibPos / hold;
+    next *= Math.exp((-dt * Math.max(0, 1 - r * r)) / tau);
+  }
+  return Math.max(0, Math.min(trip * 1.5, next));
+}
+
+function syncPitBrkInputs() {
+  const setV = (id, v) => { const e = document.getElementById(id); if (e) e.value = v; };
+  setV("pBrkMode", pitBrkCfg.mode ? "1" : "0");
+  setV("pBrkSafe", String(Math.round(pitBrkCfg.safety * 100)));
+  setV("pBrkHold", pitBrkCfg.holdA.toFixed(1));
+  setV("pBrkTau", String(Math.round(pitBrkCfg.tauS)));
+  setV("pBrkTrip", String(Math.round(pitBrkCfg.trip)));
+  renderPitBrkPreview();
+}
+
+function renderPitBrkPreview() {
+  const safePct = Math.round(pitBrkCfg.safety * 100);
+  const effTrip = pitBrkCfg.trip;
+  const blk = effTrip * pitBrkCfg.safety;
+  const hold = pitBrkCfg.holdA;
+  const lbl = document.getElementById("pBrkSafeLbl");
+  if (lbl) lbl.textContent = String(safePct);
+  const calcT = (I) => {
+    const den = I * I - hold * hold;
+    return den > 0.1 ? `${(blk / den).toFixed(1)}s` : "∞";
+  };
+  const sum = document.getElementById("pitBrkSummary");
+  if (sum) sum.textContent = `τ=${Math.round(pitBrkCfg.tauS)}s / θ_trip=${Math.round(effTrip)} / 発動=${safePct}% (12A許容 ${calcT(12)})`;
+  const prev = document.getElementById("pitBrkPreview");
+  if (prev) prev.textContent = `制限発動 θ=${Math.round(blk)} / ${Math.round(effTrip)} A²s → 冷間許容: 6A:${calcT(6)} | 8A:${calcT(8)} | 10A:${calcT(10)} | 12A:${calcT(12)} | 15A:${calcT(15)} | 20A:${calcT(20)}`;
+}
+
+function toggleBrkPanel(forceOpen = null) {
+  const p = document.getElementById("pitBrkPanel");
+  if (!p) return;
+  if (forceOpen === true) p.classList.add("open");
+  else if (forceOpen === false) p.classList.remove("open");
+  else p.classList.toggle("open");
+}
+
+function savePitBrkParams() {
+  const num = (id, def) => { const v = parseFloat(document.getElementById(id)?.value); return Number.isFinite(v) ? v : def; };
+  pitBrkCfg = {
+    mode: Math.round(num("pBrkMode", 0)) ? 1 : 0,
+    safety: Math.max(0.5, Math.min(1.25, num("pBrkSafe", 95) / 100)),
+    holdA: Math.max(2, Math.min(15, num("pBrkHold", 5.0))),
+    tauS: Math.max(3, Math.min(180, num("pBrkTau", 20))),
+    trip: Math.max(50, Math.min(5000, num("pBrkTrip", 760))),
+  };
+  localStorage.setItem("kv40_pit_brk", JSON.stringify(pitBrkCfg));
+  renderPitBrkPreview();
+  if (typeof rebuildViewForVehicle === "function") rebuildViewForVehicle();
+}
+
+function parseCsvToRows(txt) {
+  const lines = String(txt || "").trim().split(/\r?\n/);
+  if (lines.length < 10) return [];
+  const hdr = lines[0].split(",").map((s) => s.trim());
+  const iTs = hdr.indexOf("ts"), iVb = hdr.indexOf("vb"), iIb = hdr.indexOf("ib"), iDu = hdr.indexOf("duty"), iSp = hdr.indexOf("spd");
+  if (iTs < 0 || iVb < 0 || iIb < 0 || iDu < 0) return [];
+  const rows = [];
+  for (let k = 1; k < lines.length; k++) {
+    const c = lines[k].split(",");
+    if (c.length <= Math.max(iTs, iVb, iIb, iDu)) continue;
+    rows.push({
+      ts: parseFloat(c[iTs]) || 0,
+      vb: parseFloat(c[iVb]) || 0,
+      ib: parseFloat(c[iIb]) || 0,
+      duty: parseFloat(c[iDu]) || 0,
+      spd: iSp >= 0 ? (parseFloat(c[iSp]) || 0) : 0,
+    });
+  }
+  return rows;
+}
+
+function extractBreakerTripsFromRuns(runs) {
+  const trips = [];
+  const rSamples = [];
+  runs.forEach((run, rIdx) => {
+    const rows = run.rows;
+    let inTrip = false;
+    for (let i = 1; i < rows.length; i++) {
+      const di = rows[i].ib - rows[i - 1].ib;
+      const dv = rows[i - 1].vb - rows[i].vb;
+      if (Math.abs(di) >= 2.5 && rows[i].vb > 20 && rows[i - 1].vb > 20 && rows[i].duty < 0.90) {
+        const r = dv / di;
+        if (r > 0.2 && r < 5.0) rSamples.push(r);
+      }
+      if (i >= 2 && i < rows.length - 1) {
+        const r0 = rows[i], r1 = rows[i + 1];
+        const op0 = r0.ib <= 0.5 && r0.vb < 33 && (r0.duty >= 0.85 || r0.vb < 12);
+        const op1 = r1.ib <= 0.5 && r1.vb < 33 && (r1.duty >= 0.85 || r1.vb < 12);
+        if (op0 && op1 && !inTrip) {
+          let pmax = 0;
+          for (let j = Math.max(0, i - 6); j < i; j++) pmax = Math.max(pmax, rows[j].ib);
+          if (pmax >= 4.0) {
+            trips.push({ id: `${rIdx}:${i}`, rIdx, runName: run.name, idx: i, tsSec: rows[i].ts / 1000, peakIb: pmax, enabled: true });
+            inTrip = true;
+          }
+        } else if (r0.vb > 38) {
+          inTrip = false;
+        }
+      }
+    }
+  });
+  let rMed = null;
+  if (rSamples.length) {
+    rSamples.sort((a, b) => a - b);
+    rMed = rSamples[Math.floor(rSamples.length / 2)];
+  }
+  return { trips, rMed };
+}
+
+function fitPitBreakerCache() {
+  const stEl = document.getElementById("pitBrkStatus");
+  const listEl = document.getElementById("pitBrkTrips");
+  if (!pitLearnCache) return;
+  const { runs, trips, rMed } = pitLearnCache;
+  const activeTrips = trips.filter((t) => t.enabled);
+  const hold = pitBrkCfg.holdA;
+
+  if (listEl) {
+    listEl.innerHTML = trips.length
+      ? trips.map((t, idx) => `<label class="brk-chip"><input type="checkbox" ${t.enabled ? "checked" : ""} onchange="togglePitTrip(${idx}, this.checked)">${escHtml(t.runName)} @${t.tsSec.toFixed(1)}s (pk ${t.peakIb.toFixed(1)}A)</label>`).join("")
+      : `<span style="color:var(--muted)">検出された遮断イベント: 0件</span>`;
+  }
+
+  if (rMed !== null && Number.isFinite(rMed)) {
+    rpackOhm = Number(rMed.toFixed(2));
+    localStorage.setItem("kv40_rpack_ohm", rpackOhm.toFixed(2));
+    if (rpackInputEl) rpackInputEl.value = rpackOhm.toFixed(2);
+  }
+
+  if (activeTrips.length === 0) {
+    if (stEl) {
+      stEl.style.color = "var(--warn)";
+      stEl.textContent = `有効な遮断イベントが0件です（${runs.length}ラン解析済${rMed ? ` / R_pack=${rMed.toFixed(2)}Ω更新` : ""}）。試走で遮断データを含めて再実行してください。`;
+    }
+    return;
+  }
+
+  const evalTau = (tau) => {
+    const vals = [];
+    let maxSurv = 0;
+    runs.forEach((run, rIdx) => {
+      const tset = new Set(activeTrips.filter((t) => t.rIdx === rIdx).map((t) => t.idx));
+      let th = 0, cool = false;
+      for (let i = 0; i < run.rows.length; i++) {
+        const r = run.rows[i];
+        let dt = i > 0 ? (r.ts - run.rows[i - 1].ts) / 1000 : 0.22;
+        if (dt <= 0 || dt > 10) {
+          if (dt > 10) th *= Math.exp(-dt / tau);
+          dt = 0.22;
+        }
+        const ib = Math.max(0, r.ib);
+        if (ib > hold) th += (ib * ib - hold * hold) * dt;
+        else th *= Math.exp((-dt * Math.max(0, 1 - (ib / hold) * (ib / hold))) / tau);
+        if (tset.has(i + 1)) { vals.push(th); cool = true; }
+        else if (tset.has(i)) { cool = true; }
+        else {
+          if (cool && r.vb > 38 && ib > 0.5) cool = false;
+          if (!cool) {
+            let near = false;
+            tset.forEach((ti) => { if (ti - i > 0 && ti - i <= 7) near = true; });
+            if (!near && th > maxSurv) maxSurv = th;
+          }
+        }
+      }
+    });
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    const std = Math.sqrt(vals.reduce((a, b) => a + (b - mean) * (b - mean), 0) / vals.length);
+    const cv = mean > 0 ? (std / mean) * 100 : 999;
+    const mn = Math.min(...vals);
+    const gap = mn > 0 ? ((mn - maxSurv) / mn) * 100 : -99;
+    return { tau, mean, cv, mn, maxSurv, gap };
+  };
+
+  let best = null;
+  if (activeTrips.length >= 2) {
+    for (let tau = 5; tau <= 80; tau++) {
+      const res = evalTau(tau);
+      const score = res.cv - (res.gap > 0 ? Math.min(20, res.gap) * 0.15 : res.gap * 0.8);
+      if (!best || score < best.score) best = { ...res, score };
+    }
+  } else {
+    best = evalTau(pitBrkCfg.tauS);
+  }
+
+  pitBrkCfg.tauS = Math.round(best.tau);
+  pitBrkCfg.trip = Math.round(best.mean);
+  localStorage.setItem("kv40_pit_brk", JSON.stringify(pitBrkCfg));
+  syncPitBrkInputs();
+  if (typeof rebuildViewForVehicle === "function") rebuildViewForVehicle();
+  if (stEl) {
+    stEl.style.color = "var(--ok)";
+    stEl.textContent = `同定完了 (${runs.length}ラン / 遮断${activeTrips.length}件): τ=${best.tau}s, θ_trip=${Math.round(best.mean)} (CV ${best.cv.toFixed(1)}%, 生存最大 ${Math.round(best.maxSurv)}, 分離 ${best.gap.toFixed(1)}%)${rMed ? ` | R_pack=${rMed.toFixed(2)}Ω` : ""}`;
+  }
+}
+
+function togglePitTrip(idx, checked) {
+  if (!pitLearnCache || !pitLearnCache.trips[idx]) return;
+  pitLearnCache.trips[idx].enabled = checked;
+  fitPitBreakerCache();
+}
+
+async function runPitBreakerLearn(scope) {
+  toggleBrkPanel(true);
+  const stEl = document.getElementById("pitBrkStatus");
+  if (stEl) { stEl.style.color = "var(--warn)"; stEl.textContent = "走行データを読み込み中..."; }
+  const base = urlInput.value.trim().replace(/\/+$/, "");
+  const selRun = document.getElementById("runSelect")?.value || "";
+  const runs = [];
+  try {
+    if (scope === "selected" && selRun) {
+      let rows = [];
+      if (base) {
+        try {
+          const r = await fetch(`${base}/api/export.csv?run_id=${encodeURIComponent(selRun)}`);
+          if (r.ok) rows = parseCsvToRows(await r.text());
+        } catch {}
+      }
+      if (!rows.length) {
+        const loc = await readLocalFrames(selRun);
+        rows = loc.map((f) => ({ ts: Number(f.ts) || 0, vb: Number(f.vb) || 0, ib: Number(f.ib) || 0, duty: Number(f.duty) || 0, spd: Number(f.spd) || 0 }));
+      }
+      if (rows.length >= 10) runs.push({ name: selRun, rows });
+    } else {
+      const targetIds = [];
+      if (base && lastCloudRuns.length) {
+        for (const cr of lastCloudRuns.slice(0, 20)) targetIds.push(cr.run_id);
+      }
+      for (const rid of targetIds) {
+        try {
+          const r = await fetch(`${base}/api/export.csv?run_id=${encodeURIComponent(rid)}`);
+          if (r.ok) {
+            const rows = parseCsvToRows(await r.text());
+            if (rows.length >= 10) runs.push({ name: rid, rows });
+          }
+        } catch {}
+      }
+      if (!runs.length) {
+        const localAll = await readLocalFrames("");
+        const byRun = new Map();
+        for (const f of localAll) {
+          const rid = f.run_id || "local";
+          if (!byRun.has(rid)) byRun.set(rid, []);
+          byRun.get(rid).push({ ts: Number(f.ts) || 0, vb: Number(f.vb) || 0, ib: Number(f.ib) || 0, duty: Number(f.duty) || 0, spd: Number(f.spd) || 0 });
+        }
+        for (const [name, rows] of byRun.entries()) {
+          if (rows.length >= 10) runs.push({ name, rows });
+        }
+      }
+    }
+    if (!runs.length) {
+      if (stEl) { stEl.style.color = "var(--err)"; stEl.textContent = "解析できる走行データがありません（セッション選択またはCSV読込を使用してください）。"; }
+      return;
+    }
+    const { trips, rMed } = extractBreakerTripsFromRuns(runs);
+    pitLearnCache = { runs, trips, rMed };
+    fitPitBreakerCache();
+  } catch (e) {
+    if (stEl) { stEl.style.color = "var(--err)"; stEl.textContent = `学習エラー: ${e.message}`; }
+  }
+}
+
+async function runPitBreakerLearnCsv(files) {
+  if (!files || !files.length) return;
+  toggleBrkPanel(true);
+  const runs = [];
+  for (const f of files) {
+    const rows = parseCsvToRows(await f.text());
+    if (rows.length >= 10) runs.push({ name: f.name.replace(/\.csv$/i, ""), rows });
+  }
+  const { trips, rMed } = extractBreakerTripsFromRuns(runs);
+  pitLearnCache = { runs, trips, rMed };
+  fitPitBreakerCache();
+}
+
+async function pushBreakerToDevice() {
+  const stEl = document.getElementById("pitBrkStatus");
+  const host = normalizeHost(riderIpInput?.value || "");
+  if (!host) {
+    alert("反映先の機体を選択するか、上の欄にマイコンのLAN IPを入力してください。");
+    return;
+  }
+  const body = {
+    brkMode: pitBrkCfg.mode ? 1 : 0,
+    brkHoldA: pitBrkCfg.holdA,
+    brkTauS: pitBrkCfg.tauS,
+    brkTrip: pitBrkCfg.trip,
+    brkSafety: pitBrkCfg.safety,
+    rpack: rpackOhm,
+  };
+  if (stEl) { stEl.style.color = "var(--warn)"; stEl.textContent = `http://${host}/api/breaker へ送信中...`; }
+  try {
+    const r = await fetch(`http://${host}/api/breaker`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error(j.msg || `HTTP ${r.status}`);
+    if (stEl) {
+      stEl.style.color = "var(--ok)";
+      stEl.textContent = `機体 (${host}) へ即時反映＆NVS保存完了: mode=${j.brkMode}, τ=${j.brkTauS}s, θ=${Math.round(j.brkTrip)}, 安全率=${Math.round(j.brkSafety * 100)}%, R=${j.rpack}Ω`;
+    }
+  } catch (e) {
+    if (stEl) {
+      stEl.style.color = "var(--err)";
+      stEl.textContent = `送信失敗 (${e.message}) — HTTPS画面からHTTPローカルIPがブロックされる場合は、機体の「開発UI」タブ2から適用してください。`;
+    }
+  }
+}
+
+syncPitBrkInputs();
+
 // URLフラグメント (#worker=...&key=...) を自動取込してローカル保存し、URL欄から即消去
 // (認証キーはサーバーログやRefererへ送られないよう # を優先しつつ、手入力の ? にも対応)
 (function bootstrapFromUrlParams() {
@@ -1193,6 +1543,7 @@ const effChart = new Chart(document.getElementById("effChart"), {
     datasets: [
       { label: "システム効率 [%]", data: [], borderColor: "#a78bfa", borderWidth: 2, pointRadius: 0, spanGaps: false, yAxisID: "y" },
       { label: "ESC+M 効率 [%]", data: [], borderColor: "#22c55e", borderWidth: 1.5, borderDash: [5, 4], pointRadius: 0, spanGaps: false, yAxisID: "y" },
+      { label: "ブレーカ負荷 [%]", data: [], borderColor: "#fb923c", borderWidth: 1.5, pointRadius: 0, yAxisID: "y" },
     ],
   },
   options: {
@@ -1221,6 +1572,9 @@ function rebuildViewForVehicle() {
   effChart.data.labels = [];
   for (const ds of effChart.data.datasets) ds.data = [];
   const latlngs = [];
+  pitLiveBrkTheta = 0;
+  pitLiveBrkLastTs = null;
+  const effTrip = Math.max(50, pitBrkCfg.trip);
   for (const f of recent) {
     const tl = new Date(f.rx_ms || Date.now()).toTimeString().slice(0, 8);
     chart.data.labels.push(tl);
@@ -1232,6 +1586,11 @@ function rebuildViewForVehicle() {
     effChart.data.labels.push(tl);
     effChart.data.datasets[0].data.push(eff.sysEff !== null ? Number(eff.sysEff.toFixed(1)) : null);
     effChart.data.datasets[1].data.push(eff.emEff !== null ? Number(eff.emEff.toFixed(1)) : null);
+    const tsS = (Number(f.ts) || 0) / 1000;
+    const dt = pitLiveBrkLastTs !== null ? (tsS - pitLiveBrkLastTs) : 0.22;
+    pitLiveBrkLastTs = tsS;
+    pitLiveBrkTheta = stepBreakerTheta(pitLiveBrkTheta, f.ib, dt);
+    effChart.data.datasets[2].data.push(Number(Math.min(100, (100 * pitLiveBrkTheta) / effTrip).toFixed(1)));
     if (f.lat && f.lon && Math.abs(f.lat) > 0.1) latlngs.push([f.lat, f.lon]);
   }
   chart.update("none");
@@ -1287,6 +1646,12 @@ function ingestFrames(frames, persist = true, skipReason = "") {
     effChart.data.labels.push(tLabel);
     effChart.data.datasets[0].data.push(eff.sysEff !== null ? Number(eff.sysEff.toFixed(1)) : null);
     effChart.data.datasets[1].data.push(eff.emEff !== null ? Number(eff.emEff.toFixed(1)) : null);
+    const tsS = (Number(f.ts) || 0) / 1000;
+    const dt = pitLiveBrkLastTs !== null ? (tsS - pitLiveBrkLastTs) : 0.22;
+    pitLiveBrkLastTs = tsS;
+    pitLiveBrkTheta = stepBreakerTheta(pitLiveBrkTheta, f.ib, dt);
+    const effTrip = Math.max(50, pitBrkCfg.trip);
+    effChart.data.datasets[2].data.push(Number(Math.min(100, (100 * pitLiveBrkTheta) / effTrip).toFixed(1)));
     if (effChart.data.labels.length > MAX_POINTS) {
       effChart.data.labels.shift();
       for (const ds of effChart.data.datasets) ds.data.shift();
@@ -1352,6 +1717,18 @@ function updateCards(f, persisted = true, skipReason = "") {
   document.getElementById("cTf").textContent = Number(f.tf).toFixed(1);
   document.getElementById("cFlt").textContent = f.flt || 0;
   document.getElementById("cSat").textContent = f.sat || 0;
+  const effTripNow = Math.max(50, pitBrkCfg.trip);
+  const brkPctNow = Math.min(150, (100 * pitLiveBrkTheta) / effTripNow);
+  const brkSafePct = Math.round(pitBrkCfg.safety * 100);
+  const cBrkEl = document.getElementById("cBrk");
+  if (cBrkEl) {
+    cBrkEl.textContent = Math.round(brkPctNow);
+    cBrkEl.style.color = brkPctNow >= brkSafePct ? "var(--err)" : (brkPctNow >= brkSafePct * 0.85 ? "var(--warn)" : "var(--ok)");
+  }
+  const cBrkSEl = document.getElementById("cBrkS");
+  if (cBrkSEl) cBrkSEl.textContent = String(brkSafePct);
+  const cBrkTEl = document.getElementById("cBrkT");
+  if (cBrkTEl) cBrkTEl.textContent = Math.round(pitLiveBrkTheta);
   document.getElementById("cCount").textContent = allFrames.length + " samples";
 
   if (f.vb >= 45.0) lowVoltWarn = 41.5;

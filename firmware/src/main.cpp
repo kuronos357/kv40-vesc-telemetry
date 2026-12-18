@@ -35,6 +35,11 @@ struct RuntimeConfig {
     float  polePairs = MOTOR_POLE_PAIRS;
     float  capWh     = BATTERY_CAPACITY_WH;
     float  rpackOhm  = BATTERY_RPACK_OHM;
+    uint8_t brkMode   = DEFAULT_BRK_MODE;
+    float   brkHoldA  = DEFAULT_BRK_HOLD_A;
+    float   brkTauS   = DEFAULT_BRK_TAU_S;
+    float   brkTrip   = DEFAULT_BRK_TRIP;
+    float   brkSafety = DEFAULT_BRK_SAFETY;
     bool   demoMode   = (DEMO_MODE == 1);
     bool   thrMcu     = (THROTTLE_MODE == 1);
     float  thrCutV    = THROTTLE_CUT_VOLT_DEFAULT;
@@ -191,6 +196,11 @@ void loadConfig() {
     gCfg.polePairs  = gPrefs.getFloat("pole", MOTOR_POLE_PAIRS);
     gCfg.capWh      = gPrefs.getFloat("cap", BATTERY_CAPACITY_WH);
     gCfg.rpackOhm   = constrain(gPrefs.getFloat("rpack", BATTERY_RPACK_OHM), 0.05f, 10.0f);
+    gCfg.brkMode    = (gPrefs.getUChar("bmode", DEFAULT_BRK_MODE) != 0) ? 1 : 0;
+    gCfg.brkHoldA   = constrain(gPrefs.getFloat("bhold", DEFAULT_BRK_HOLD_A), 2.0f, 15.0f);
+    gCfg.brkTauS    = constrain(gPrefs.getFloat("btau", DEFAULT_BRK_TAU_S), 3.0f, 180.0f);
+    gCfg.brkTrip    = constrain(gPrefs.getFloat("btrip", DEFAULT_BRK_TRIP), 50.0f, 5000.0f);
+    gCfg.brkSafety  = constrain(gPrefs.getFloat("bsafe", DEFAULT_BRK_SAFETY), 0.50f, 1.25f);
     gCfg.demoMode   = gPrefs.getBool("demo", DEMO_MODE == 1);
     gCfg.thrMcu     = gPrefs.getBool("thr", THROTTLE_MODE == 1);
     gCfg.thrCutV    = constrain(gPrefs.getFloat("thrcut", THROTTLE_CUT_VOLT_DEFAULT), 1.50f, 3.50f);
@@ -234,6 +244,11 @@ void saveConfig(const RuntimeConfig& c) {
     gPrefs.putFloat("pole", c.polePairs);
     gPrefs.putFloat("cap", c.capWh);
     gPrefs.putFloat("rpack", constrain(c.rpackOhm, 0.05f, 10.0f));
+    gPrefs.putUChar("bmode", (c.brkMode != 0) ? 1 : 0);
+    gPrefs.putFloat("bhold", constrain(c.brkHoldA, 2.0f, 15.0f));
+    gPrefs.putFloat("btau", constrain(c.brkTauS, 3.0f, 180.0f));
+    gPrefs.putFloat("btrip", constrain(c.brkTrip, 50.0f, 5000.0f));
+    gPrefs.putFloat("bsafe", constrain(c.brkSafety, 0.50f, 1.25f));
     gPrefs.putBool("demo", c.demoMode);
     gPrefs.putBool("thr", c.thrMcu);
     gPrefs.putFloat("thrcut", constrain(c.thrCutV, 1.50f, 3.50f));
@@ -285,6 +300,10 @@ struct TelemetryFrame {
     float pMechW = 0.0f;
     float emEffPct = -1.0f;  // ESC+モーター効率 [%] (低負荷時は -1)
     float sysEffPct = -1.0f; // 電池発熱込みシステム効率 [%] (低負荷時は -1)
+    float brkPct = 0.0f;     // ブレーカ遮断しきい値に対する負荷率 [0..150%]
+    float brkTheta = 0.0f;   // 超過エネルギー積算値 [A^2*s]
+    uint8_t brkMode = DEFAULT_BRK_MODE;
+    bool brkGuardActive = false;
     float dPowerDt = 0.0f;
     float dIBatDt = 0.0f;
     float wh = 0.0f;
@@ -322,6 +341,9 @@ static int32_t gTachoOffset = 0;
 static volatile uint8_t gDriveMode = 0;
 static volatile bool gSoftCut = false;
 static volatile bool gResetTripReq = false;
+static float gBrkTheta = 0.0f;
+static volatile uint8_t gBrkMode = DEFAULT_BRK_MODE;
+static volatile bool gBrkGuardActive = false;
 
 static volatile uint32_t gPitSentOk = 0;
 static volatile uint32_t gPitTotal = 0;
@@ -757,6 +779,22 @@ float applyControlPolicy(float throttleNorm, const TelemetryFrame& state) {
     if (state.vescOk && state.vBat > 5.0f && state.vBat < gCfg.lowVoltWarn) {
         targetA = min(targetA, 5.0f);
     }
+
+    // CP30-BA 流体電磁式ブレーカアシスト (ON時: 安全率到達まで介入せず、到達時のみ保持電流側へ抑える)
+    if (gBrkMode != 0 && gBrkGuardActive && state.vescOk && state.vBat > 5.0f) {
+        const float iHold  = max(1.0f, gCfg.brkHoldA);
+        const float ibCap  = iHold * 0.90f; // 4.5A相当: 走り続けながら鉄芯が戻る最小介入
+        const float wheelM = max(0.2f, gCfg.wheelM);
+        const float omega  = (2.0f * 3.14159265f) * (state.speedKmh / 3.6f) / wheelM;
+        const float pAvail = max(0.0f, state.vBat * ibCap * 0.94f - 2.0f);
+        const float a      = 1.5f * MOTOR_R_PHASE_OHM;
+        const float b      = MOTOR_KT_NM_PER_A * omega;
+        float imCap        = (-b + sqrtf(b * b + 4.0f * a * pAvail)) / (2.0f * a);
+        if (state.iBat > ibCap && state.iBat > 0.5f && fabsf(state.iMot) > 1.0f) {
+            imCap = min(imCap, fabsf(state.iMot) * (ibCap / state.iBat));
+        }
+        targetA = min(targetA, max(2.0f, imCap));
+    }
     return max(0.0f, targetA);
 }
 
@@ -929,6 +967,12 @@ String buildHudJson(const TelemetryFrame& f) {
     doc["eta"]   = (f.sysEffPct >= 0.0f) ? r1(f.sysEffPct) : -1.0f;
     doc["eeta"]  = (f.emEffPct >= 0.0f) ? r1(f.emEffPct) : -1.0f;
     doc["rpack"] = r2(gCfg.rpackOhm);
+    doc["brk"]   = r1(f.brkPct);
+    doc["brkt"]  = r1(f.brkTheta);
+    doc["brkm"]  = f.brkMode;
+    doc["brka"]  = f.brkGuardActive ? 1 : 0;
+    doc["brks"]  = static_cast<int>(roundf(gCfg.brkSafety * 100.0f));
+    doc["brkh"]  = r1(gCfg.brkHoldA);
     doc["dpwr"]  = r1(f.dPowerDt);
     doc["dib"]   = r2(f.dIBatDt);
     doc["wh"]    = r3(f.wh);
@@ -1337,6 +1381,45 @@ void controlAndTelemetryTask(void* param) {
                     f.emEffPct = -1.0f;
                     f.sysEffPct = -1.0f;
                 }
+            }
+
+            // 流体電磁式ブレーカ (CP30-BA) 5A固定・超過バケツモデルのリアルタイム更新
+            {
+                const float dtB    = constrain(dtSec, 0.02f, 2.0f);
+                const float ibPos  = max(0.0f, f.iBat);
+                const float iHold  = max(1.0f, gCfg.brkHoldA);
+                const float tauC   = max(2.0f, gCfg.brkTauS);
+                const float tripTh = max(50.0f, gCfg.brkTrip);
+                const float safety = constrain(gCfg.brkSafety, 0.50f, 1.25f);
+
+                if (ibPos > iHold) {
+                    gBrkTheta += (ibPos * ibPos - iHold * iHold) * dtB;
+                } else {
+                    float ratio = ibPos / iHold;
+                    float coolFrac = max(0.0f, 1.0f - ratio * ratio);
+                    gBrkTheta *= expf(-dtB * coolFrac / tauC);
+                }
+                gBrkTheta = constrain(gBrkTheta, 0.0f, tripTh * 1.5f);
+
+                const float blockTh   = tripTh * safety;
+                const float releaseTh = blockTh * 0.90f;
+                if (gBrkMode != 0) {
+                    if (!gBrkGuardActive && gBrkTheta >= blockTh) {
+                        gBrkGuardActive = true;
+                        appendWebLog(String("[BRK] ASSIST LIMIT ON theta=") + String(gBrkTheta, 0) +
+                                     " / " + String(blockTh, 0));
+                    } else if (gBrkGuardActive && gBrkTheta <= releaseTh) {
+                        gBrkGuardActive = false;
+                        appendWebLog(String("[BRK] ASSIST LIMIT OFF theta=") + String(gBrkTheta, 0));
+                    }
+                } else {
+                    gBrkGuardActive = false;
+                }
+
+                f.brkTheta       = gBrkTheta;
+                f.brkPct         = constrain(100.0f * gBrkTheta / tripTh, 0.0f, 150.0f);
+                f.brkMode        = gBrkMode;
+                f.brkGuardActive = gBrkGuardActive;
             }
 
             readImuAccel(f.ax, f.ay, f.az);
@@ -1914,6 +1997,25 @@ void onWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
             ringClear();
         }
         Serial.printf("[CLOUD] Mode switched to %u (0:AUTO 1:ON 2:OFF)\n", static_cast<unsigned>(nextMode));
+    } else if (strcmp(cmd, "brk_mode") == 0) {
+        uint8_t nextMode = ((doc["val"] | 0) != 0) ? 1 : 0;
+        gBrkMode = nextMode;
+        gCfg.brkMode = nextMode;
+        if (nextMode == 0) gBrkGuardActive = false;
+        gPrefs.begin("kv40", false);
+        gPrefs.putUChar("bmode", nextMode);
+        gPrefs.end();
+        appendWebLog(String("[BRK] Assist ") + (nextMode ? "ON" : "OFF"));
+    } else if (strcmp(cmd, "brk_safety") == 0) {
+        float nextSafe = constrain(doc["val"] | gCfg.brkSafety, 0.50f, 1.25f);
+        gCfg.brkSafety = nextSafe;
+        gPrefs.begin("kv40", false);
+        gPrefs.putFloat("bsafe", nextSafe);
+        gPrefs.end();
+        appendWebLog(String("[BRK] Safety=") + String(nextSafe * 100.0f, 0) + "%");
+    } else if (strcmp(cmd, "brk_reset") == 0) {
+        gBrkTheta = 0.0f;
+        gBrkGuardActive = false;
     }
 }
 
@@ -1932,6 +2034,7 @@ void setup() {
     gCamQuality = gCfg.camQuality;
     gCamDelayMs = gCfg.camDelayMs;
     gCloudMode  = gCfg.cloudMode;
+    gBrkMode    = gCfg.brkMode;
     applyCamPreset(gCfg.camMode);
     rotateRunId();
     gStateMutex    = xSemaphoreCreateMutex();
@@ -2178,6 +2281,11 @@ void setup() {
         doc["pole"]    = gCfg.polePairs;
         doc["cap"]     = gCfg.capWh;
         doc["rpack"]   = r2(gCfg.rpackOhm);
+        doc["brkMode"]   = gCfg.brkMode;
+        doc["brkHoldA"]  = r2(gCfg.brkHoldA);
+        doc["brkTauS"]   = r1(gCfg.brkTauS);
+        doc["brkTrip"]   = r1(gCfg.brkTrip);
+        doc["brkSafety"] = r2(gCfg.brkSafety);
         doc["demo"]       = gCfg.demoMode;
         doc["cloudMode"]  = gCfg.cloudMode;
         doc["camVflip"]   = gCfg.camVflip;
@@ -2342,6 +2450,11 @@ void setup() {
         if (doc["pole"].is<float>())        nc.polePairs  = doc["pole"].as<float>();
         if (doc["cap"].is<float>())         nc.capWh      = doc["cap"].as<float>();
         if (doc["rpack"].is<float>())       nc.rpackOhm   = constrain(doc["rpack"].as<float>(), 0.05f, 10.0f);
+        if (doc["brkMode"].is<int>())       nc.brkMode    = (doc["brkMode"].as<int>() != 0) ? 1 : 0;
+        if (doc["brkHoldA"].is<float>())    nc.brkHoldA   = constrain(doc["brkHoldA"].as<float>(), 2.0f, 15.0f);
+        if (doc["brkTauS"].is<float>())     nc.brkTauS    = constrain(doc["brkTauS"].as<float>(), 3.0f, 180.0f);
+        if (doc["brkTrip"].is<float>())     nc.brkTrip    = constrain(doc["brkTrip"].as<float>(), 50.0f, 5000.0f);
+        if (doc["brkSafety"].is<float>())   nc.brkSafety  = constrain(doc["brkSafety"].as<float>(), 0.50f, 1.25f);
         if (doc["demo"].is<bool>())         nc.demoMode   = doc["demo"].as<bool>();
         if (doc["cloudMode"].is<int>())     nc.cloudMode  = static_cast<uint8_t>(constrain(doc["cloudMode"].as<int>(), 0, 2));
         if (doc["camVflip"].is<bool>())     nc.camVflip   = doc["camVflip"].as<bool>();
@@ -2393,6 +2506,48 @@ void setup() {
         httpServer.send(200, "application/json", "{\"ok\":true}");
         delay(400);
         ESP.restart();
+    });
+    httpServer.on("/api/breaker", HTTP_OPTIONS, []() {
+        httpServer.sendHeader("Access-Control-Allow-Origin", "*");
+        httpServer.sendHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+        httpServer.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+        httpServer.send(204, "text/plain", "");
+    });
+    httpServer.on("/api/breaker", HTTP_POST, []() {
+        httpServer.sendHeader("Access-Control-Allow-Origin", "*");
+        JsonDocument doc;
+        if (deserializeJson(doc, httpServer.arg("plain")) != DeserializationError::Ok) {
+            httpServer.send(400, "application/json", "{\"ok\":false,\"msg\":\"Invalid JSON\"}");
+            return;
+        }
+        if (doc["brkMode"].is<int>())     gCfg.brkMode   = (doc["brkMode"].as<int>() != 0) ? 1 : 0;
+        if (doc["brkHoldA"].is<float>())  gCfg.brkHoldA  = constrain(doc["brkHoldA"].as<float>(), 2.0f, 15.0f);
+        if (doc["brkTauS"].is<float>())   gCfg.brkTauS   = constrain(doc["brkTauS"].as<float>(), 3.0f, 180.0f);
+        if (doc["brkTrip"].is<float>())   gCfg.brkTrip   = constrain(doc["brkTrip"].as<float>(), 50.0f, 5000.0f);
+        if (doc["brkSafety"].is<float>()) gCfg.brkSafety = constrain(doc["brkSafety"].as<float>(), 0.50f, 1.25f);
+        if (doc["rpack"].is<float>())     gCfg.rpackOhm  = constrain(doc["rpack"].as<float>(), 0.05f, 10.0f);
+        if (doc["resetTheta"].is<bool>() && doc["resetTheta"].as<bool>()) {
+            gBrkTheta = 0.0f;
+            gBrkGuardActive = false;
+        }
+        gBrkMode = gCfg.brkMode;
+        if (gBrkMode == 0) gBrkGuardActive = false;
+        saveConfig(gCfg);
+        appendWebLog(String("[BRK] Applied live: mode=") + String(gCfg.brkMode) +
+                     " hold=" + String(gCfg.brkHoldA, 1) + "A tau=" + String(gCfg.brkTauS, 1) +
+                     "s trip=" + String(gCfg.brkTrip, 0) + " safe=" + String(gCfg.brkSafety * 100.0f, 0) +
+                     "% rpack=" + String(gCfg.rpackOhm, 2));
+        JsonDocument res;
+        res["ok"]        = true;
+        res["brkMode"]   = gCfg.brkMode;
+        res["brkHoldA"]  = r2(gCfg.brkHoldA);
+        res["brkTauS"]   = r1(gCfg.brkTauS);
+        res["brkTrip"]   = r1(gCfg.brkTrip);
+        res["brkSafety"] = r2(gCfg.brkSafety);
+        res["rpack"]     = r2(gCfg.rpackOhm);
+        String out;
+        serializeJson(res, out);
+        httpServer.send(200, "application/json", out);
     });
     httpServer.on("/api/preset/apply", HTTP_POST, []() {
         httpServer.sendHeader("Access-Control-Allow-Origin", "*");

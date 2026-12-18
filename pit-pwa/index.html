@@ -72,6 +72,15 @@ button.primary{background:#0ea5e9;border-color:#38bdf8;color:#04111a;}
 .drive-status a:hover{text-decoration:underline;}
 .drive-help{display:none;background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;line-height:1.6;color:var(--muted);}
 .drive-help code{background:#1b2838;color:var(--accent);padding:1px 5px;border-radius:4px;font-size:11px;}
+.brk-bar{display:flex;flex-direction:column;gap:6px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px;}
+.brk-panel{display:none;background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px 10px;gap:8px;flex-direction:column;}
+.brk-panel.open{display:flex;}
+.brk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:6px;}
+.brk-grid label{display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted);}
+.brk-grid input,.brk-grid select{width:100%;background:#131a24;border:1px solid var(--border);color:var(--text);padding:4px 7px;border-radius:5px;font-size:12px;font-family:monospace;}
+.brk-trips{display:flex;flex-wrap:wrap;gap:5px;font-family:monospace;font-size:11px;}
+.brk-chip{display:inline-flex;align-items:center;gap:4px;background:#131a24;border:1px solid var(--border);border-radius:6px;padding:3px 7px;cursor:pointer;}
+.brk-chip input{width:auto;margin:0;}
 button.danger{background:#3b151a;border-color:#7f1d1d;color:#fecaca;}
 button.danger:hover{border-color:var(--err);}
 button:disabled{opacity:.45;cursor:not-allowed;}
@@ -189,6 +198,34 @@ button:disabled{opacity:.45;cursor:not-allowed;}
   </div>
 </div>
 
+<div class="brk-bar">
+  <div class="drive-row">
+    <div class="drive-ctrl">
+      <span style="color:var(--warn);font-weight:700;">ブレーカ自動学習 &amp; 保護 (CP30-BA):</span>
+      <button class="primary" onclick="runPitBreakerLearn('selected')">選択ラン学習</button>
+      <button onclick="runPitBreakerLearn('all')">全クラウド/ローカル学習</button>
+      <label style="display:inline-flex;align-items:center;background:#1b2838;border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:12px;font-weight:700;cursor:pointer;">CSV学習<input type="file" accept=".csv,text/csv" multiple style="display:none" onchange="runPitBreakerLearnCsv(this.files)"></label>
+      <button onclick="toggleBrkPanel()">係数・安全率・機体反映 ▾</button>
+    </div>
+    <span id="pitBrkSummary" style="font-family:monospace;font-size:11px;color:var(--accent);">τ=20s / θ_trip=760 / 発動=95% (12A許容 6.1s)</span>
+  </div>
+  <div id="pitBrkPanel" class="brk-panel">
+    <div class="brk-grid">
+      <label>自動制限アシスト<select id="pBrkMode" onchange="savePitBrkParams()"><option value="0">OFF (表示・学習ログのみ)</option><option value="1">ON (設定位置で自動制限)</option></select></label>
+      <label>発動位置 / 安全率 [<b id="pBrkSafeLbl">95</b>%] (50〜125%)<input id="pBrkSafe" type="range" min="50" max="125" step="1" value="95" oninput="savePitBrkParams()"></label>
+      <label>不動作 I_hold [A]<input id="pBrkHold" type="number" min="2" max="15" step="0.1" value="5.0" onchange="savePitBrkParams()"></label>
+      <label>戻り時定数 τ [s]<input id="pBrkTau" type="number" min="3" max="180" step="1" value="20" onchange="savePitBrkParams()"></label>
+      <label>遮断しきい値 θ_trip<input id="pBrkTrip" type="number" min="50" max="5000" step="10" value="760" onchange="savePitBrkParams()"></label>
+    </div>
+    <div id="pitBrkPreview" style="font-family:monospace;font-size:11px;color:var(--ok);">--</div>
+    <div id="pitBrkTrips" class="brk-trips"></div>
+    <div class="drive-row">
+      <span id="pitBrkStatus" style="font-family:monospace;font-size:11px;color:var(--muted);">学習後に誤検出イベントを外して「機体へ即時反映」を押すと、選択中の機体IPのNVSへ保存します。</span>
+      <button class="primary" onclick="pushBreakerToDevice()">選択機体へ即時反映 (NVS保存)</button>
+    </div>
+  </div>
+</div>
+
 <div id="alertBox" class="alert"></div>
 
 <div class="cards">
@@ -200,6 +237,7 @@ button:disabled{opacity:.45;cursor:not-allowed;}
   <div class="card"><div class="lbl">総消費電力量</div><div class="val eva"><span id="cWh">0.00</span> <small>Wh</small></div><div class="sub">Ah: <span id="cAh">0.000</span> Ah</div></div>
   <div class="card"><div class="lbl">走行距離 / 電費</div><div class="val eva"><span id="cDist">0.00</span> <small>km</small></div><div class="sub">EFF: <span id="cEff">--</span> Wh/km</div></div>
   <div class="card"><div class="lbl">ESC温度 / Fault</div><div class="val"><span id="cTf">0.0</span> <small>℃</small></div><div class="sub">FAULT: <span id="cFlt">0</span> | SAT: <span id="cSat">0</span></div></div>
+  <div class="card"><div class="lbl">ブレーカ負荷 (CP30-BA)</div><div class="val"><span id="cBrk">0</span> <small>%</small></div><div class="sub">発動: <span id="cBrkS">95</span>% | θ: <span id="cBrkT">0</span></div></div>
 </div>
 
 <div class="main">
