@@ -109,6 +109,8 @@ static bool              gOtaConfirmed      = false;
 static String            gWebLog;
 static String            gLastDiagLine;
 
+static m5::board_t       gBoard        = m5::board_t::board_unknown;
+static bool              gHasDisplay   = false;
 static bool              gImuReady     = false;
 static bool              gCamReady     = false;
 static int               gCamErr       = -1;
@@ -371,10 +373,59 @@ static void initM5Base() {
     cfg.external_rtc    = false;
     cfg.external_imu    = false;
     M5.begin(cfg);
-    if (M5.In_I2C.isEnabled()) {
+    gBoard = M5.getBoard();
+    gHasDisplay = (gBoard == m5::board_t::board_M5AtomS3R && M5.Display.width() > 0);
+    if (gHasDisplay) {
+        M5.Display.setBrightness(64);
+        M5.Display.fillScreen(TFT_BLACK);
+        M5.Display.setTextDatum(top_left);
+        M5.Display.setTextSize(1);
+        M5.Display.setTextColor(TFT_CYAN, TFT_BLACK);
+        M5.Display.drawString(gCfg.veh + " " FW_VERSION, 4, 6);
+        M5.Display.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+        M5.Display.drawString("AtomS3R Booting...", 4, 24);
+    } else if (M5.In_I2C.isEnabled()) {
         M5.In_I2C.release();
         delay(20);
     }
+}
+
+static void updateAtomLcd(const TelemetryFrame& f) {
+    if (!gHasDisplay || gOtaInProgress) return;
+    auto& lcd = M5.Display;
+    char line[32];
+    lcd.startWrite();
+    lcd.setTextSize(1);
+    lcd.setTextDatum(top_left);
+
+    lcd.setTextColor(TFT_CYAN, TFT_BLACK);
+    snprintf(line, sizeof(line), "%-8s %-6s", gCfg.veh.c_str(), FW_VERSION);
+    lcd.drawString(line, 4, 4);
+
+    bool staOk = (WiFi.status() == WL_CONNECTED);
+    lcd.setTextColor(staOk ? TFT_GREEN : TFT_YELLOW, TFT_BLACK);
+    String ipLine = staOk ? WiFi.localIP().toString() : String("AP 192.168.4.1");
+    snprintf(line, sizeof(line), "%-20s", ipLine.c_str());
+    lcd.drawString(line, 4, 18);
+
+    lcd.setTextColor(f.vescOk ? TFT_GREEN : TFT_RED, TFT_BLACK);
+    snprintf(line, sizeof(line), "VESC:%-3s IMU:%-2s   ", f.vescOk ? "OK" : "NG", gImuReady ? "OK" : "NG");
+    lcd.drawString(line, 4, 34);
+
+    lcd.setTextSize(2);
+    lcd.setTextColor(TFT_WHITE, TFT_BLACK);
+    snprintf(line, sizeof(line), "%4.1fkm/h", f.speedKmh);
+    lcd.drawString(line, 4, 52);
+
+    lcd.setTextColor(f.vBat < gCfg.lowVoltWarn && f.vescOk ? TFT_YELLOW : TFT_GREEN, TFT_BLACK);
+    snprintf(line, sizeof(line), "%4.1fV %3.0f%%", f.vBat, f.brkPct);
+    lcd.drawString(line, 4, 76);
+
+    lcd.setTextSize(1);
+    lcd.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+    snprintf(line, sizeof(line), "I:%4.1fA GPS:%02u %s ", f.iBat, static_cast<unsigned>(f.sats), gCfg.brkMode ? "BRK" : "   ");
+    lcd.drawString(line, 4, 106);
+    lcd.endWrite();
 }
 
 static void initCameraOnly() {
@@ -1194,15 +1245,26 @@ void setup() {
     gRing.init();
     appendWebLog("[BOOT] KV-40 " FW_VERSION " started");
 
-    // カメラ・IMU共存起動シーケンス (I2C_NUM_1=カメラ, I2C_NUM_0=BMI270)
-    pinMode(CAM_PIN_POWER, OUTPUT);
-    digitalWrite(CAM_PIN_POWER, LOW);
-    delay(500);
+    // ボード自動判別: M5AtomS3R(無印/LCD有)はカメラピンへ一切触れず、M12のみカメラ初期化
     initM5Base();
-    initCameraOnly();
-    delay(100);
-    initImuOnI2c0();
-    delay(100);
+    if (gHasDisplay) {
+        gCamReady = false;
+        gCamErr   = ESP_ERR_NOT_SUPPORTED;
+        if (!M5.In_I2C.isEnabled()) M5.In_I2C.begin(I2C_NUM_1, PIN_IMU_SDA, PIN_IMU_SCL);
+        M5.Imu.begin(&M5.In_I2C, gBoard);
+        gImuReady = M5.Imu.isEnabled();
+        appendWebLog(String("[BOARD] M5AtomS3R (No-Cam/LCD) IMU=") + (gImuReady ? "OK" : "NG"));
+    } else {
+        // M5AtomS3R M12 カメラ・IMU共存起動シーケンス (I2C_NUM_1=カメラ, I2C_NUM_0=BMI270)
+        pinMode(CAM_PIN_POWER, OUTPUT);
+        digitalWrite(CAM_PIN_POWER, LOW);
+        delay(500);
+        initCameraOnly();
+        delay(100);
+        initImuOnI2c0();
+        delay(100);
+        appendWebLog(String("[BOARD] M5AtomS3R Cam/Ext CAM=") + (gCamReady ? "OK" : "NG") + " IMU=" + (gImuReady ? "OK" : "NG"));
+    }
 
     SerialGPS.begin(GPS_BAUD, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
     SerialVesc.setRxBufferSize(2048);
@@ -1779,15 +1841,18 @@ void loop() {
     }
 
     static uint32_t lastWsPush = 0;
+    static uint32_t lastLcdMs  = 0;
     if (!gOtaInProgress && now - lastWsPush >= TELEMETRY_INTERVAL_MS) {
         lastWsPush = now;
-        if (wsServer.connectedClients() > 0) {
+        bool needWs  = (wsServer.connectedClients() > 0);
+        bool needLcd = (gHasDisplay && (now - lastLcdMs >= 1000));
+        if (needWs || needLcd) {
             TelemetryFrame snap;
             xSemaphoreTake(gStateMutex, portMAX_DELAY);
             snap = gLatest;
             xSemaphoreGive(gStateMutex);
-            String json = buildHudJson(snap);
-            wsServer.broadcastTXT(json);
+            if (needWs) { String json = buildHudJson(snap); wsServer.broadcastTXT(json); }
+            if (needLcd) { lastLcdMs = now; updateAtomLcd(snap); }
         }
     }
     if (!bridgeBusy) delay(2);

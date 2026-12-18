@@ -610,6 +610,16 @@ function connectWs(){
       if(d.cok){
         const tag = (CAM_MODES[camMode] || 'AUTO') + ' ' + (d.cfps||0).toFixed(1) + 'fps Q' + (d.cq||50) + ' ' + (d.ckb||0).toFixed(1) + 'KB';
         document.getElementById('camTag').textContent = tag;
+      } else if(d.cerr === 262){
+        if(camOn){
+          camOn = false;
+          if(camTimer){ clearTimeout(camTimer); camTimer = null; }
+          camEl.src = '';
+          document.getElementById('appRoot').classList.add('cam-off');
+          const bc = document.getElementById('btnCam');
+          if(bc) bc.style.display = 'none';
+          applyRotation();
+        }
       } else {
         document.getElementById('camTag').textContent = 'CAM ERR: 0x' + (d.cerr>>>0).toString(16);
       }

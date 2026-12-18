@@ -2,7 +2,7 @@
 #include <Arduino.h>
 
 // ============================================================================
-// KV-40 M5AtomS3R M12 制御・テレメトリ設定ファイル (GPIO 8 マイコン制御専用)
+// KV-40 M5AtomS3R / M5AtomS3R M12 両対応 制御・テレメトリ設定ファイル (GPIO 8)
 // ============================================================================
 
 // --- Wi-Fi・クラウド機密設定（secrets.h に分離、未作成時は secrets.example.h を使用） ---
@@ -30,7 +30,7 @@ static constexpr float REVERSE_MAX_CURRENT_A = 10.0f;
 
 // --- Cloudflare Workers テレメトリ送信設定 ---
 #ifndef FW_VERSION
-#define FW_VERSION "v1.8.0"
+#define FW_VERSION "v1.8.1"
 #endif
 static const char* VEHICLE_ID = "KV40-01";
 
