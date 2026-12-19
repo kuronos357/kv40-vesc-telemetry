@@ -37,6 +37,7 @@ struct RuntimeConfig {
     float    thrDeadband  = THROTTLE_DEADBAND;
     float    testAmps     = TEST_DRIVE_DEFAULT_A;
     bool     motorInvert  = DEFAULT_MOTOR_INVERT;
+    bool     autoHall     = DEFAULT_AUTO_HALL_DETECT;
     uint8_t  hudRot       = 0; // 0:AUTO(縦時90°), 1:0°, 2:90°, 3:180°, 4:270°
     uint8_t  activePreset = 0; // 0..PRESET_COUNT-1
 };
@@ -170,6 +171,7 @@ static inline void saveConfigNvs(const RuntimeConfig& raw) {
     p.putFloat("tdb", c.thrDeadband);
     p.putFloat("tamp", c.testAmps);
     p.putBool("minv", c.motorInvert);
+    p.putBool("ahall", c.autoHall);
     p.putUChar("hrot", c.hudRot);
     p.putUChar("apre", c.activePreset);
     p.end();
@@ -217,6 +219,7 @@ static inline void loadConfigNvs(RuntimeConfig& cfg) {
     cfg.thrDeadband  = p.getFloat("tdb", THROTTLE_DEADBAND);
     cfg.testAmps     = p.getFloat("tamp", TEST_DRIVE_DEFAULT_A);
     cfg.motorInvert  = p.getBool("minv", DEFAULT_MOTOR_INVERT);
+    cfg.autoHall     = p.getBool("ahall", DEFAULT_AUTO_HALL_DETECT);
     cfg.hudRot       = p.getUChar("hrot", 0);
     cfg.activePreset = p.getUChar("apre", 0);
     p.end();
@@ -240,6 +243,13 @@ static inline void saveNvsUChar(const char* key, uint8_t val) {
     Preferences p;
     p.begin("kv40", false);
     p.putUChar(key, val);
+    p.end();
+}
+
+static inline void saveNvsBool(const char* key, bool val) {
+    Preferences p;
+    p.begin("kv40", false);
+    p.putBool(key, val);
     p.end();
 }
 

@@ -111,6 +111,56 @@ public:
         return ok;
     }
 
+    // VESC ホールセンサー配列 (COMM_DETECT_HALL_FOC = 28) を自動計測し、MCCONF (offset 219..226) へ反映・EEPROM保存する
+    bool detectAndApplyHallFoc(float currentA, uint8_t outTable[8], uint8_t& errOut, uint32_t detectTimeoutMs = 22000) {
+        errOut = 255;
+        if (!_serial) return false;
+        uint8_t* buf = static_cast<uint8_t*>(malloc(MCCONF_BUF_SIZE));
+        if (!buf) return false;
+
+        setCurrent(0.0f);
+        delay(20);
+        if (!readMcConf(buf, 450)) {
+            free(buf);
+            return false;
+        }
+
+        int32_t scaledCurr = static_cast<int32_t>(constrain(currentA, 2.0f, 8.0f) * 1000.0f);
+        uint8_t detReq[5] = {
+            COMM_DETECT_HALL_FOC,
+            static_cast<uint8_t>((scaledCurr >> 24) & 0xFF),
+            static_cast<uint8_t>((scaledCurr >> 16) & 0xFF),
+            static_cast<uint8_t>((scaledCurr >> 8) & 0xFF),
+            static_cast<uint8_t>(scaledCurr & 0xFF)
+        };
+        drainRx();
+        sendPacket(detReq, 5);
+
+        uint8_t hrx[24];
+        int hlen = receivePacket(hrx, sizeof(hrx), detectTimeoutMs);
+        if (hlen < 10 || hrx[0] != COMM_DETECT_HALL_FOC) {
+            free(buf);
+            return false;
+        }
+        memcpy(outTable, &hrx[1], 8);
+        errOut = hrx[9];
+        if (errOut != 0 || outTable[0] != 255 || outTable[7] != 255) {
+            free(buf);
+            return false;
+        }
+
+        // 既に同一テーブルなら不要なEEPROM書込を省略
+        if (memcmp(&buf[1 + MCCONF_HALL_TABLE_OFFSET], outTable, 8) == 0) {
+            free(buf);
+            return true;
+        }
+        memcpy(&buf[1 + MCCONF_HALL_TABLE_OFFSET], outTable, 8);
+        delay(50);
+        bool ok = writeMcConf(buf, 600);
+        free(buf);
+        return ok;
+    }
+
     // VESC MCCONF の電流・電圧カットオフ設定を読み取る
     bool getLimits(VescLimits& out, uint32_t timeoutMs = 350) {
         uint8_t* buf = static_cast<uint8_t*>(malloc(MCCONF_BUF_SIZE));
@@ -168,12 +218,14 @@ public:
 private:
     static constexpr uint8_t  COMM_GET_VALUES      = 4;
     static constexpr uint8_t  COMM_SET_CURRENT     = 6;
-    static constexpr uint8_t  COMM_SET_MCCONF      = 13;
-    static constexpr uint8_t  COMM_GET_MCCONF      = 14;
-    static constexpr uint32_t MCCONF_SIGNATURE_606 = 788332866UL;
-    static constexpr size_t   MCCONF_PACKET_LEN    = 484; // 1B cmd + 483B payload
-    static constexpr size_t   MCCONF_BUF_SIZE      = 540;
-    static constexpr size_t   MCCONF_INVERT_OFFSET = 416;
+    static constexpr uint8_t  COMM_SET_MCCONF          = 13;
+    static constexpr uint8_t  COMM_GET_MCCONF          = 14;
+    static constexpr uint8_t  COMM_DETECT_HALL_FOC     = 28;
+    static constexpr uint32_t MCCONF_SIGNATURE_606     = 788332866UL;
+    static constexpr size_t   MCCONF_PACKET_LEN        = 484; // 1B cmd + 483B payload
+    static constexpr size_t   MCCONF_BUF_SIZE          = 540;
+    static constexpr size_t   MCCONF_HALL_TABLE_OFFSET = 219;
+    static constexpr size_t   MCCONF_INVERT_OFFSET     = 416;
 
     HardwareSerial* _serial = nullptr;
 

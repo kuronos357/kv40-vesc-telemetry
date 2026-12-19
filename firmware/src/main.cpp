@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <M5Unified.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <ESPmDNS.h>
 #include <WebServer.h>
 #include <WebSocketsServer.h>
@@ -80,7 +81,9 @@ static volatile bool gNetReady           = false;
 static volatile bool gHttpReady          = false;
 static volatile bool gWifiScanInProgress = false;
 static volatile bool gPendingWifiConnect = false;
+static volatile bool gStaAttemptActive   = false;
 static uint32_t      gPendingWifiAtMs    = 0;
+static uint32_t      gStaConnectDeadlineMs = 0;
 static uint32_t      gManualConnectUntilMs = 0;
 static String        gPendingWifiSsid;
 static String        gPendingWifiPass;
@@ -94,8 +97,13 @@ struct CachedNet {
 static CachedNet gCachedNets[16];
 static size_t    gCachedNetCount = 0;
 
-static volatile bool     gOtaInProgress     = false;
-static volatile bool     gVescBridgeActive  = false;
+static volatile bool     gOtaInProgress        = false;
+static volatile bool     gHallDetectInProgress = false;
+static volatile bool     gAutoHallDone         = false;
+static volatile uint8_t  gLastHallState        = 0; // 0:未実行(待機), 1:実行中, 2:成功, 3:失敗, 4:スキップ
+static volatile uint8_t  gLastHallErr          = 0;
+static uint8_t           gLastHallTable[8]     = { 0 };
+static volatile bool     gVescBridgeActive     = false;
 static volatile float    gTestAmps          = 0.0f;
 static volatile uint32_t gTestLastRxMs      = 0;
 static volatile float    gSoftThrNorm       = 0.0f;
@@ -224,6 +232,61 @@ static void rotateRunId() {
     snprintf(buf, sizeof(buf), "%s-%06lx", gCfg.veh.c_str(), static_cast<unsigned long>(esp_random() & 0xFFFFFF));
     gRunId = String(buf);
     Serial.printf("[RUN] New session: %s\n", gRunId.c_str());
+}
+
+static volatile bool gApStartFired = false;
+
+static bool startReliableSoftAp(const String& ssid, const char* pass) {
+    uint8_t priCh = 1;
+    wifi_second_chan_t secCh = WIFI_SECOND_CHAN_NONE;
+    int apCh = 1;
+    if (WiFi.status() == WL_CONNECTED && esp_wifi_get_channel(&priCh, &secCh) == ESP_OK && priCh >= 1 && priCh <= 13) {
+        apCh = static_cast<int>(priCh);
+    }
+    size_t passLen = pass ? strlen(pass) : 0;
+    bool ok = WiFi.softAP(ssid.c_str(), (passLen >= 8) ? pass : nullptr, apCh, 0, 4);
+    WiFi.setSleep(false);
+    WiFi.setTxPower(WIFI_POWER_15dBm);
+    return ok;
+}
+
+static String formatHallTableStr(const uint8_t tab[8]) {
+    char b[48];
+    snprintf(b, sizeof(b), "[%u,%u,%u,%u,%u,%u,%u,%u]",
+             tab[0], tab[1], tab[2], tab[3], tab[4], tab[5], tab[6], tab[7]);
+    return String(b);
+}
+
+static bool runHallDetectionFlow(bool isAuto, uint8_t outTab[8], uint8_t& errOut) {
+    memset(outTab, 0, 8);
+    errOut = 255;
+    gTestAmps = 0.0f;
+    gSoftThrNorm = 0.0f;
+    gHallDetectInProgress = true;
+    gLastHallState = 1;
+    delay(60);
+
+    bool ok = false;
+    if (gVescUartMutex && xSemaphoreTake(gVescUartMutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
+        ok = vesc.detectAndApplyHallFoc(HALL_DETECT_CURRENT_A, outTab, errOut, 22000);
+        xSemaphoreGive(gVescUartMutex);
+    }
+    gHallDetectInProgress = false;
+
+    const char* tag = isAuto ? "自動" : "手動";
+    if (ok) {
+        memcpy(gLastHallTable, outTab, 8);
+        gLastHallErr = 0;
+        gLastHallState = 2;
+        String tbl = formatHallTableStr(outTab);
+        recordAppEvent(0, isAuto ? "HALL_AUTO_OK" : "HALL_OK", String(tag) + "HALL同定完了 " + tbl, true);
+    } else {
+        gLastHallErr = errOut;
+        gLastHallState = 3;
+        recordAppEvent(1, isAuto ? "HALL_AUTO_NG" : "HALL_NG",
+                       String(tag) + "HALL同定失敗 err=" + String(errOut) + " (既存値を維持)", true);
+    }
+    return ok;
 }
 
 static void storeScanResults(int n) {
@@ -404,13 +467,20 @@ static void updateAtomLcd(const TelemetryFrame& f) {
 
     bool staOk = (WiFi.status() == WL_CONNECTED);
     lcd.setTextColor(staOk ? TFT_GREEN : TFT_YELLOW, TFT_BLACK);
-    String ipLine = staOk ? WiFi.localIP().toString() : String("AP 192.168.4.1");
+    String ipLine = staOk ? WiFi.localIP().toString() : gApSsid;
     snprintf(line, sizeof(line), "%-20s", ipLine.c_str());
     lcd.drawString(line, 4, 18);
 
-    lcd.setTextColor(f.vescOk ? TFT_GREEN : TFT_RED, TFT_BLACK);
-    snprintf(line, sizeof(line), "VESC:%-3s IMU:%-2s   ", f.vescOk ? "OK" : "NG", gImuReady ? "OK" : "NG");
-    lcd.drawString(line, 4, 34);
+    if (gHallDetectInProgress) {
+        lcd.setTextColor(TFT_YELLOW, TFT_BLACK);
+        snprintf(line, sizeof(line), "HALL DETECTING...   ");
+        lcd.drawString(line, 4, 34);
+    } else {
+        lcd.setTextColor(f.vescOk ? TFT_GREEN : TFT_RED, TFT_BLACK);
+        snprintf(line, sizeof(line), "VESC:%-2s IMU:%-2s AP:%u ", f.vescOk ? "OK" : "NG", gImuReady ? "OK" : "NG",
+                 static_cast<unsigned>(WiFi.softAPgetStationNum()));
+        lcd.drawString(line, 4, 34);
+    }
 
     lcd.setTextSize(2);
     lcd.setTextColor(TFT_WHITE, TFT_BLACK);
@@ -561,6 +631,9 @@ static String buildHudJson(const TelemetryFrame& f) {
     doc["cq"]    = gCamQuality;
     doc["cfps"]  = r1(gCamFps);
     doc["ckb"]   = r1(gCamLastBytes / 1024.0f);
+    doc["hdet"]  = gHallDetectInProgress ? 1 : 0;
+    doc["hst"]   = gLastHallState;
+    doc["herr"]  = gLastHallErr;
     doc["heap"]  = static_cast<uint32_t>(ESP.getFreeHeap() / 1024);
     doc["mheap"] = static_cast<uint32_t>(ESP.getMinFreeHeap() / 1024);
 
@@ -591,6 +664,10 @@ static void controlAndTelemetryTask(void* param) {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
+        if (gHallDetectInProgress) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
 
         while (SerialGPS.available()) gps.encode(SerialGPS.read());
 
@@ -598,7 +675,7 @@ static void controlAndTelemetryTask(void* param) {
         ThrottleFilter::Sample thr = gThrFilter.read(PIN_THROTTLE_ADC, gCfg, now);
         gLatestRawAdc = thr.rawAdc;
 
-        float thrNorm = thr.norm;
+        float thrNorm = thr.overVol ? 0.0f : thr.norm;
         float cmdA    = 0.0f;
         bool testActive    = (!gSoftCut && gTestAmps > 0.05f && (now - gTestLastRxMs <= 450));
         bool softThrActive = (!gSoftCut && fabsf(gSoftThrNorm) > 0.01f && (now - gSoftThrLastRxMs <= 450));
@@ -684,6 +761,30 @@ static void controlAndTelemetryTask(void* param) {
                     }
                 }
                 xSemaphoreGive(gVescUartMutex);
+            }
+
+            // 始動時の自動ホールセンサー同定 (主電源24V以上確立＆車輪停止時に起動ごと1回のみ実行)
+            static uint8_t autoHallReadyStreak = 0;
+            if (!gAutoHallDone) {
+                if (!gCfg.autoHall) {
+                    gAutoHallDone = true;
+                    gLastHallState = 4;
+                } else if (gotVesc && fabsf(vd.rpm) >= 300.0f) {
+                    // 既に走行開始している場合は後からの急な自動回転を防止
+                    gAutoHallDone = true;
+                    gLastHallState = 4;
+                } else if (gotVesc && vd.inpVoltage >= HALL_DETECT_MIN_VBAT_V && fabsf(vd.rpm) < 50.0f &&
+                           fabsf(thrNorm) < 0.05f && !gSoftCut && !testActive && !softThrActive &&
+                           !gVescBridgeActive && !gOtaInProgress) {
+                    if (++autoHallReadyStreak >= 5) {
+                        gAutoHallDone = true;
+                        uint8_t hTab[8] = { 0 };
+                        uint8_t hErr = 255;
+                        runHallDetectionFlow(true, hTab, hErr);
+                    }
+                } else {
+                    autoHallReadyStreak = 0;
+                }
             }
 
             if (gotVesc) {
@@ -846,7 +947,7 @@ static void controlAndTelemetryTask(void* param) {
                     "[DIAG] VESC:%s(brg=%d) Vb=%.2fV Ib=%.2fA Im=%.2fA T=%.1fC G8=%.0f%%(%.2fV/%u) Flt=%u | CAM:%s(0x%04x) | GPS:%d(%u) | WiFi:%s(%s) IP=%s AP=%s(%u) RSSI=%d WS=%u UP=%s(%d) PIT=%lu/%lu(http=%d q=%u) HEAP=%u/%u",
                     f.vescOk ? "OK" : "NO", gVescBridgeActive ? 1 : 0,
                     f.vBat, f.iBat, f.iMot, f.tempFet, f.throttleNorm * 100.0f, f.mcuAdcVolt, static_cast<unsigned>(gLatestRawAdc), f.fault,
-                    gCamReady ? "OK" : "ERR", gCamPid,
+                    gCamReady ? "OK" : (gCamErr == ESP_ERR_NOT_SUPPORTED ? "NONE" : "ERR"), gCamPid,
                     f.gpsFix ? 1 : 0, static_cast<unsigned>(f.sats),
                     wifiSt, curSsid.c_str(), staIp.c_str(), apIp.c_str(), static_cast<unsigned>(WiFi.softAPgetStationNum()), staOk ? WiFi.RSSI() : 0,
                     static_cast<unsigned>(wsServer.connectedClients()),
@@ -987,13 +1088,52 @@ static void cloudUplinkTask(void* param) {
             presenceSentOnce = false;
             bool apBusy = (WiFi.softAPgetStationNum() > 0);
             bool inManualGrace = (gManualConnectUntilMs > 0 && static_cast<int32_t>(gManualConnectUntilMs - millis()) > 0);
-            if (!gWifiScanInProgress && !gPendingWifiConnect && !inManualGrace && !apBusy &&
-                gActiveSsid.length() > 0 && (millis() - lastReconnectTryMs >= 15000)) {
+            // SoftAP接続中はチャンネル固定を最優先し、未接続時も事前に短時間スキャンで対象SSIDの実在を確認してから接続試行する
+            if (!gWifiScanInProgress && !gPendingWifiConnect && !gStaAttemptActive && !inManualGrace && !apBusy &&
+                (millis() - lastReconnectTryMs >= 30000UL)) {
                 lastReconnectTryMs = millis();
+                String matchSsid, matchPass;
                 if (gWifiMutex && xSemaphoreTake(gWifiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
-                    WiFi.disconnect(false);
-                    WiFi.begin(gActiveSsid.c_str(), gActivePass.c_str());
+                    int n = WiFi.scanNetworks(false, false, false, 60);
+                    if (n > 0) {
+                        storeScanResults(n);
+                        for (int i = 0; i < n && matchSsid.isEmpty(); ++i) {
+                            String s = WiFi.SSID(i);
+                            if (gActiveSsid.length() > 0 && s == gActiveSsid) {
+                                matchSsid = gActiveSsid; matchPass = gActivePass;
+                            } else if (!isPlaceholderWifi(gCfg.ssid.c_str()) && s == gCfg.ssid) {
+                                matchSsid = gCfg.ssid; matchPass = gCfg.pass;
+                            } else {
+                                for (size_t k = 0; k < KNOWN_WIFI_COUNT; ++k) {
+                                    if (!isPlaceholderWifi(KNOWN_WIFIS[k].ssid) && s == KNOWN_WIFIS[k].ssid) {
+                                        matchSsid = KNOWN_WIFIS[k].ssid; matchPass = KNOWN_WIFIS[k].pass; break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    WiFi.scanDelete();
+                    if (matchSsid.length() > 0 && WiFi.softAPgetStationNum() == 0) {
+                        gActiveSsid = matchSsid;
+                        gActivePass = matchPass;
+                        gStaAttemptActive = true;
+                        WiFi.begin(gActiveSsid.c_str(), gActivePass.c_str());
+                    }
                     xSemaphoreGive(gWifiMutex);
+                }
+                if (gStaAttemptActive) {
+                    uint32_t t0 = millis();
+                    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 5500) {
+                        if (WiFi.softAPgetStationNum() > 0 || gOtaInProgress) break;
+                        vTaskDelay(pdMS_TO_TICKS(200));
+                    }
+                    gStaAttemptActive = false;
+                    if (WiFi.status() != WL_CONNECTED) {
+                        if (gWifiMutex && xSemaphoreTake(gWifiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+                            esp_wifi_disconnect();
+                            xSemaphoreGive(gWifiMutex);
+                        }
+                    }
                 }
             }
             vTaskDelay(pdMS_TO_TICKS(500));
@@ -1275,11 +1415,22 @@ void setup() {
     analogReadResolution(12);
     pinMode(PIN_THROTTLE_ADC, INPUT);
 
-    WiFi.mode(WIFI_AP_STA);
+    WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);
     WiFi.setAutoReconnect(false);
+    WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t) {
+        if (event == ARDUINO_EVENT_WIFI_AP_START) {
+            gApStartFired = true;
+        } else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+            if (!gStaAttemptActive) esp_wifi_disconnect();
+        } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+            gStaAttemptActive = false;
+            gStaConnectDeadlineMs = 0;
+            esp_wifi_set_ps(WIFI_PS_NONE);
+        }
+    });
 
-    int nScan = WiFi.scanNetworks();
+    int nScan = WiFi.scanNetworks(false, false, false, 90);
     storeScanResults(nScan);
     String scannedSsids[32];
     int scannedCount = min(max(nScan, 0), 32);
@@ -1294,7 +1445,7 @@ void setup() {
     String candSsid[KNOWN_WIFI_COUNT + 2], candPass[KNOWN_WIFI_COUNT + 2];
     size_t candCount = 0;
     auto pushCand = [&](const String& s, const String& p) {
-        if (s.isEmpty() || candCount >= KNOWN_WIFI_COUNT + 2) return;
+        if (s.isEmpty() || isPlaceholderWifi(s.c_str()) || candCount >= KNOWN_WIFI_COUNT + 2) return;
         for (size_t k = 0; k < candCount; ++k) if (candSsid[k] == s && candPass[k] == p) return;
         candSsid[candCount] = s;
         candPass[candCount] = p;
@@ -1304,26 +1455,47 @@ void setup() {
     for (size_t i = 0; i < KNOWN_WIFI_COUNT; ++i) {
         if (isScanned(KNOWN_WIFIS[i].ssid)) pushCand(KNOWN_WIFIS[i].ssid, KNOWN_WIFIS[i].pass);
     }
-    if (candCount == 0 && !isPlaceholderWifi(gCfg.ssid.c_str())) pushCand(gCfg.ssid, gCfg.pass);
 
     bool staConnected = false;
     for (size_t c = 0; c < candCount; ++c) {
         gActiveSsid = candSsid[c];
         gActivePass = candPass[c];
+        gStaAttemptActive = true;
         WiFi.begin(gActiveSsid.c_str(), gActivePass.c_str());
         uint32_t t0 = millis();
-        while (WiFi.status() != WL_CONNECTED && millis() - t0 < 8000) delay(250);
+        while (WiFi.status() != WL_CONNECTED && millis() - t0 < 6500) delay(200);
+        gStaAttemptActive = false;
         if (WiFi.status() == WL_CONNECTED) { staConnected = true; break; }
+        esp_wifi_disconnect();
         WiFi.disconnect(false);
-        delay(150);
+        delay(100);
     }
-    if (!staConnected) { gActiveSsid = gCfg.ssid; gActivePass = gCfg.pass; }
+    if (!staConnected) {
+        esp_wifi_disconnect();
+        gActiveSsid = isPlaceholderWifi(gCfg.ssid.c_str()) ? String("") : gCfg.ssid;
+        gActivePass = gCfg.pass;
+    }
 
     gApSsid   = buildApSsid(gCfg.veh);
     gMdnsHost = buildMdnsHost(gCfg.veh);
-    gApReady  = WiFi.softAP(gApSsid.c_str(), FALLBACK_AP_PASS);
-    WiFi.setTxPower(WIFI_POWER_15dBm);
+    gApReady  = startReliableSoftAp(gApSsid, FALLBACK_AP_PASS);
+    delay(100);
+
+    wifi_config_t apRead = {};
+    uint8_t curPri = 0;
+    wifi_second_chan_t curSec = WIFI_SECOND_CHAN_NONE;
+    wifi_mode_t curMode = WIFI_MODE_NULL;
+    esp_wifi_get_mode(&curMode);
+    esp_wifi_get_config(WIFI_IF_AP, &apRead);
+    esp_wifi_get_channel(&curPri, &curSec);
     gNetReady = staConnected || gApReady;
+    appendWebLog(String("[AP-CHK] mode=") + String(static_cast<int>(curMode)) +
+                 " start=" + (gApStartFired ? "1" : "0") +
+                 " ssid=" + reinterpret_cast<const char*>(apRead.ap.ssid) +
+                 " len=" + String(apRead.ap.ssid_len) +
+                 " apCh=" + String(apRead.ap.channel) +
+                 " rfCh=" + String(curPri) + "/" + String(static_cast<int>(curSec)) +
+                 " auth=" + String(static_cast<int>(apRead.ap.authmode)));
     appendWebLog(staConnected
         ? ("[WiFi] STA " + gActiveSsid + " IP=" + WiFi.localIP().toString() + " | AP=" + gApSsid)
         : ("[WiFi] STA Offline | AP=" + gApSsid + " (" + WiFi.softAPIP().toString() + ")"));
@@ -1423,6 +1595,11 @@ void setup() {
         doc["thrDeadband"]  = gCfg.thrDeadband;
         doc["testAmps"]     = gCfg.testAmps;
         doc["motorInvert"]  = (gVescMotorInvert >= 0) ? (gVescMotorInvert != 0) : gCfg.motorInvert;
+        doc["autoHall"]     = gCfg.autoHall;
+        doc["hallState"]    = gLastHallState;
+        doc["hallErr"]      = gLastHallErr;
+        JsonArray harr = doc["hallTable"].to<JsonArray>();
+        for (int i = 0; i < 8; ++i) harr.add(gLastHallTable[i]);
         doc["hudRot"]       = gCfg.hudRot;
         doc["activePreset"] = gCfg.activePreset;
         if (!gVescLimitsRead && !gVescBridgeActive && gVescUartMutex &&
@@ -1562,6 +1739,7 @@ void setup() {
         if (doc["fullA"].is<float>())        nc.modeMaxA[2]  = doc["fullA"].as<float>();
         if (doc["thrDeadband"].is<float>())  nc.thrDeadband  = doc["thrDeadband"].as<float>();
         if (doc["testAmps"].is<float>())     nc.testAmps     = doc["testAmps"].as<float>();
+        if (doc["autoHall"].is<bool>())      nc.autoHall     = doc["autoHall"].as<bool>();
         if (doc["hudRot"].is<int>())         nc.hudRot       = doc["hudRot"].as<int>();
         bool minvChanged = false;
         if (doc["motorInvert"].is<bool>()) {
@@ -1686,6 +1864,55 @@ void setup() {
         delay(300);
         ESP.restart();
     });
+    httpServer.on("/api/vesc/auto_hall", HTTP_POST, [sendJson]() {
+        JsonDocument doc;
+        if (deserializeJson(doc, httpServer.arg("plain")) != DeserializationError::Ok) {
+            sendJson(400, "{\"ok\":false}");
+            return;
+        }
+        bool en = doc["autoHall"] | true;
+        gCfg.autoHall = en;
+        saveNvsBool("ahall", en);
+        appendWebLog(String("[VESC] Auto Hall on boot=") + (en ? "ON" : "OFF"));
+        sendJson(200, en ? "{\"ok\":true,\"autoHall\":true}" : "{\"ok\":true,\"autoHall\":false}");
+    });
+    httpServer.on("/api/vesc/detect_hall", HTTP_POST, [sendJson]() {
+        if (gVescBridgeActive || gOtaInProgress || gHallDetectInProgress) {
+            sendJson(409, "{\"ok\":false,\"msg\":\"VESC通信中または同定実行中です\"}");
+            return;
+        }
+        TelemetryFrame snap;
+        xSemaphoreTake(gStateMutex, portMAX_DELAY);
+        snap = gLatest;
+        xSemaphoreGive(gStateMutex);
+        if (!snap.vescOk) {
+            sendJson(503, "{\"ok\":false,\"msg\":\"VESC未接続(電源を確認してください)\"}");
+            return;
+        }
+        if (snap.vBat < HALL_DETECT_MIN_VBAT_V) {
+            sendJson(409, "{\"ok\":false,\"msg\":\"主電池(24V以上)を接続してから実行してください\"}");
+            return;
+        }
+        if (snap.speedKmh > 1.0f) {
+            sendJson(409, "{\"ok\":false,\"msg\":\"車輪が停止してから実行してください\"}");
+            return;
+        }
+        gAutoHallDone = true;
+        uint8_t hallTab[8] = { 0 };
+        uint8_t hallErr = 255;
+        bool ok = runHallDetectionFlow(false, hallTab, hallErr);
+        JsonDocument resDoc;
+        resDoc["ok"]  = ok;
+        resDoc["err"] = hallErr;
+        JsonArray arr = resDoc["hall"].to<JsonArray>();
+        for (int i = 0; i < 8; ++i) arr.add(hallTab[i]);
+        if (!ok) {
+            resDoc["msg"] = (hallErr != 0 && hallErr != 255) ? "ホールセンサー検出エラー(後輪の浮き・配線を確認)" : "VESC応答タイムアウト";
+        }
+        String out;
+        serializeJson(resDoc, out);
+        sendJson(ok ? 200 : 500, out);
+    });
     httpServer.on("/logs", HTTP_GET, []() {
         String out;
         if (gLogMutex && xSemaphoreTake(gLogMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -1719,6 +1946,10 @@ void setup() {
             xSemaphoreGive(gLogMutex);
         }
         sendJson(200, "{\"ok\":true}");
+    });
+    httpServer.on("/update", HTTP_GET, []() {
+        httpServer.sendHeader("Location", "/dev#tools");
+        httpServer.send(302, "text/plain", "Redirecting to /dev#tools");
     });
     httpServer.on(
         "/update", HTTP_POST,
@@ -1789,9 +2020,22 @@ void loop() {
         if (gWifiMutex && xSemaphoreTake(gWifiMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
             gActiveSsid = gPendingWifiSsid;
             gActivePass = gPendingWifiPass;
-            WiFi.disconnect(false);
+            gStaAttemptActive = true;
+            gStaConnectDeadlineMs = now + 10000UL;
+            esp_wifi_disconnect();
             WiFi.begin(gActiveSsid.c_str(), gActivePass.c_str());
             xSemaphoreGive(gWifiMutex);
+        }
+    }
+    if (gStaConnectDeadlineMs > 0 && static_cast<int32_t>(now - gStaConnectDeadlineMs) >= 0) {
+        gStaConnectDeadlineMs = 0;
+        gStaAttemptActive = false;
+        if (WiFi.status() != WL_CONNECTED) {
+            if (gWifiMutex && xSemaphoreTake(gWifiMutex, pdMS_TO_TICKS(300)) == pdTRUE) {
+                esp_wifi_disconnect();
+                xSemaphoreGive(gWifiMutex);
+            }
+            appendWebLog("[WiFi] STA connect timeout -> SoftAP channel locked");
         }
     }
 

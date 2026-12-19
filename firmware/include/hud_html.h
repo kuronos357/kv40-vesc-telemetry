@@ -629,6 +629,7 @@ function connectWs(){
     let msg = '';
     let isWarn = false;
     if(d.vb > highVoltWarn) msg = 'OVER VOLTAGE WARNING: ' + d.vb.toFixed(1) + 'V (MAX 60V!)';
+    else if(d.hdet) { msg = 'HALL SENSOR AUTO DETECTING... (約10秒)'; isWarn = true; }
     else if(d.brg) msg = 'VESC TOOL TCP BRIDGE ACTIVE (:65102)';
     else if(d.vok && d.vb < lowVoltWarn) msg = 'LOW BATTERY: ' + d.vb.toFixed(1) + 'V';
     else if(d.tf > 70.0) msg = 'ESC OVER TEMP: ' + d.tf.toFixed(1) + '℃';

@@ -30,7 +30,7 @@ static constexpr float REVERSE_MAX_CURRENT_A = 10.0f;
 
 // --- Cloudflare Workers テレメトリ送信設定 ---
 #ifndef FW_VERSION
-#define FW_VERSION "v1.8.1"
+#define FW_VERSION "v1.8.2"
 #endif
 static const char* VEHICLE_ID = "KV40-01";
 
@@ -61,6 +61,11 @@ static constexpr float   DEFAULT_BRK_HOLD_A = 5.0f;   // 連続不動作アン�
 static constexpr float   DEFAULT_BRK_TAU_S  = 20.0f;  // オイル戻り時定数 [s]
 static constexpr float   DEFAULT_BRK_TRIP   = 760.0f; // 遮断超過エネルギー [A^2*s]
 static constexpr float   DEFAULT_BRK_SAFETY = 0.95f;  // 制限発動位置 [0.50..1.25]
+
+// 始動時の自動ホールセンサー同定 (VESC主電源24V以上確立・停車時に起動ごと1回自動実行)
+static constexpr bool  DEFAULT_AUTO_HALL_DETECT = true;
+static constexpr float HALL_DETECT_CURRENT_A    = 5.5f;
+static constexpr float HALL_DETECT_MIN_VBAT_V   = 24.0f;
 
 static constexpr float BATTERY_LOW_VOLT_WARN  = 42.0f; // 1.05V/cell 警告ライン
 static constexpr float BATTERY_HIGH_VOLT_WARN = 56.5f; // FSESC 4.12 60V定格保護警告

@@ -479,6 +479,9 @@ function resolveActiveDeviceHost() {
     if (matched?.ip) return normalizeDeviceHost(matched.ip);
   }
   const active = resolveOtaTargetDevice();
+  if (active?.online && active?.ip) return normalizeDeviceHost(active.ip);
+  const onlineIp = cloudDevices.find((d) => d.online && d.ip);
+  if (onlineIp?.ip) return normalizeDeviceHost(onlineIp.ip);
   if (active?.ip) return normalizeDeviceHost(active.ip);
   const anyIp = cloudDevices.find((d) => d.ip);
   if (anyIp?.ip) return normalizeDeviceHost(anyIp.ip);

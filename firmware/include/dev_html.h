@@ -238,6 +238,18 @@ pre.logbox{background:#080b10;border:1px solid var(--border);border-radius:8px;p
             <button type="button" class="btn" onclick="copyBridge()">コピー</button>
           </div>
         </div>
+        <div style="background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:10px;">
+          <div class="ctrl-row" style="justify-content:space-between;margin-bottom:4px;">
+            <b style="font-size:12px;color:var(--accent);">FOC ホールセンサー同定 (5.5A / 約10秒)</b>
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text);cursor:pointer;">
+              <input id="cAutoHall" type="checkbox" checked onchange="toggleAutoHall(this.checked)" style="width:auto;">始動時に自動実行
+            </label>
+          </div>
+          <div class="ctrl-row" style="justify-content:space-between;">
+            <span id="cHallSt" class="mono" style="font-size:11px;color:var(--muted);">主電源(24V以上)待機中 / 手動実行も可</span>
+            <button id="btnHallDet" type="button" class="btn active" onclick="runHallDetect()">HALL再同定</button>
+          </div>
+        </div>
         <div style="background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:10px;font-family:monospace;font-size:11px;">
           <div class="ctrl-row" style="justify-content:space-between;">
             <span>G8 ADC: <b id="cRawAdc" style="color:var(--accent)">0 (0.00V)</b></span>
@@ -567,6 +579,61 @@ function copyBridge(){
   const txt = document.getElementById('vBridgeAddr').textContent || '';
   if(navigator.clipboard) navigator.clipboard.writeText(txt).catch(()=>{});
 }
+let hallManualBusy = false, lastHallTblStr = '', prevHallWsState = -1;
+function renderHallStatus(state, err, tbl){
+  if(hallManualBusy) return;
+  if(Array.isArray(tbl) && tbl[0] === 255) lastHallTblStr = ' [' + tbl.join(',') + ']';
+  const st = document.getElementById('cHallSt');
+  const btn = document.getElementById('btnHallDet');
+  if(!st) return;
+  if(state === 1){
+    st.style.color = 'var(--warn)';
+    st.textContent = '同定計測中(約10秒・車輪回転中)...';
+    if(btn) btn.disabled = true;
+  } else {
+    if(btn) btn.disabled = false;
+    if(state === 2){
+      st.style.color = 'var(--ok)';
+      st.textContent = '同定・保存完了' + lastHallTblStr;
+    } else if(state === 3){
+      st.style.color = 'var(--err)';
+      st.textContent = '前回同定エラー (err=' + (err ?? 255) + ' / 既存値を維持)';
+    } else if(state === 4){
+      st.style.color = 'var(--muted)';
+      st.textContent = '自動同定スキップ (手動実行可)';
+    } else {
+      st.style.color = 'var(--muted)';
+      st.textContent = '主電源(24V以上)・停車で自動実行待機中';
+    }
+  }
+}
+async function toggleAutoHall(en){
+  try{
+    await fetch('/api/vesc/auto_hall', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({autoHall: !!en})});
+  }catch(e){}
+}
+async function runHallDetect(){
+  if(!confirm('後輪が浮いて安全であることを確認し、ホールセンサー再同定(約10秒)を実行しますか？')) return;
+  const btn = document.getElementById('btnHallDet');
+  const st  = document.getElementById('cHallSt');
+  hallManualBusy = true;
+  if(btn) btn.disabled = true;
+  if(st){ st.style.color = 'var(--warn)'; st.textContent = '手動計測中(約10秒)...'; }
+  try{
+    const r = await fetch('/api/vesc/detect_hall', {method:'POST'});
+    const j = await r.json();
+    if(j.ok){
+      lastHallTblStr = Array.isArray(j.hall) ? (' [' + j.hall.join(',') + ']') : '';
+      if(st){ st.style.color = 'var(--ok)'; st.textContent = '同定・保存完了' + lastHallTblStr; }
+    } else {
+      if(st){ st.style.color = 'var(--err)'; st.textContent = '失敗: ' + (j.msg || ('err=' + j.err)); }
+    }
+  }catch(e){
+    if(st){ st.style.color = 'var(--err)'; st.textContent = '通信エラー'; }
+  }
+  hallManualBusy = false;
+  if(btn) btn.disabled = false;
+}
 
 async function loadConfig(){
   try{
@@ -580,6 +647,9 @@ async function loadConfig(){
     document.getElementById('cWheel').value = c.wheel || 1.115;
     document.getElementById('cPole').value  = c.pole || 23;
     document.getElementById('cMotInv').value = (c.motorInvert === false) ? '0' : '1';
+    const ahEl = document.getElementById('cAutoHall');
+    if(ahEl) ahEl.checked = (c.autoHall !== false);
+    if(c.hallState !== undefined) renderHallStatus(c.hallState, c.hallErr, c.hallTable);
     document.getElementById('cHudRot').value = String(c.hudRot ?? 0);
     document.getElementById('cCap').value   = c.cap || 96;
     document.getElementById('cRpack').value = c.rpack ?? 1.30;
@@ -709,6 +779,7 @@ async function saveCfg(){
     wheel: parseFloat(document.getElementById('cWheel').value) || 1.115,
     pole:  parseFloat(document.getElementById('cPole').value) || 23,
     motorInvert: document.getElementById('cMotInv').value === '1',
+    autoHall: document.getElementById('cAutoHall') ? document.getElementById('cAutoHall').checked : true,
     hudRot: parseInt(document.getElementById('cHudRot').value, 10) || 0,
     cap:   parseFloat(document.getElementById('cCap').value) || 96,
     rpack: parseFloat(document.getElementById('cRpack').value) || 1.30,
@@ -953,9 +1024,16 @@ function connectWs(){
     document.getElementById('tNet').textContent = (d.wst===2 ? ('STA ' + d.wssid + ' ' + d.wip + ' ' + d.wrssi + 'dBm') : 'STA未接続') + ' | AP ' + (d.apn||0) + '台';
     document.getElementById('vNetSummary').textContent = (d.wst===2 ? (d.wssid + ' (' + d.wip + ')') : 'AP ONLY') + ' | AP:' + (d.apn||0) + '台';
     document.getElementById('tCloud').textContent = (CLOUD_MODES[d.upm||0]||'AUTO') + ' | sent ' + d.psent + '/' + d.ptot + ' | Q=' + d.pq + (d.uph ? ' [HOLD]' : '');
+    if(d.hst !== undefined){
+      const curHst = d.hdet ? 1 : d.hst;
+      if(curHst === 2 && prevHallWsState !== 2 && !lastHallTblStr) loadConfig();
+      prevHallWsState = curHst;
+      renderHallStatus(curHst, d.herr, null);
+    }
     if(d.heap !== undefined){
       document.getElementById('vHeap').textContent = d.heap;
-      document.getElementById('tSys').textContent = 'CAM ' + (d.cok ? ((d.cfps||0).toFixed(1)+'fps Q'+d.cq) : 'ERR') + ' | Heap ' + d.heap + 'KB (min ' + (d.mheap||0) + 'KB)';
+      const camStr = d.cok ? ((d.cfps||0).toFixed(1)+'fps Q'+d.cq) : (d.cerr === 262 ? 'なし(AtomS3R)' : 'ERR');
+      document.getElementById('tSys').textContent = 'CAM ' + camStr + ' | Heap ' + d.heap + 'KB (min ' + (d.mheap||0) + 'KB)';
     }
 
     mode = d.mode || 0;
@@ -982,6 +1060,7 @@ function connectWs(){
     const al = document.getElementById('alertBar');
     let msg = '';
     if(d.vb > highVoltWarn) msg = 'OVER VOLTAGE WARNING: ' + d.vb.toFixed(1) + 'V (MAX 60V!)';
+    else if(d.hdet) msg = 'HALL SENSOR DETECTING... (約10秒・車輪回転中)';
     else if(d.brg) msg = 'VESC TOOL TCP BRIDGE ACTIVE (:65102)';
     else if(d.vok && d.vb < lowVoltWarn) msg = 'LOW BATTERY: ' + d.vb.toFixed(1) + 'V';
     else if(d.tf > 70.0) msg = 'ESC OVER TEMP: ' + d.tf.toFixed(1) + '℃';
@@ -1105,6 +1184,7 @@ async function applyMeasuredRpack(){
   }
 }
 
+if(location.hash === '#tools') switchTab('tools');
 loadConfig();
 connectWs();
 </script>
